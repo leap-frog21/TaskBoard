@@ -9,8 +9,16 @@ struct GPUInfo: Identifiable {
     let memUsed: Int
     let memTotal: Int
     var id: Int { index }
-    // 空闲判定:利用率 <10% 且显存占用 <15%(有数据驻留的卡不视为可用)
-    var isFree: Bool { util < 10 && memUsed * 100 < memTotal * 15 }
+    let hasComputeProcess: Bool?
+    let ownerLabels: [String]
+    var isFree: Bool { hasComputeProcess == false && util < 10 && memUsed * 100 < memTotal * 15 }
+    var isUnknown: Bool { hasComputeProcess == nil }
+    var statusLabel: String {
+        if isUnknown { return "未知" }
+        if isFree { return "空闲" }
+        return ownerLabels.isEmpty ? "忙" : "忙 · " + ownerLabels.joined(separator: "、")
+    }
+    var statusColor: Color { isUnknown ? .gray : (isFree ? .green : .red) }
     var shortName: String {
         name.replacingOccurrences(of: "NVIDIA GeForce RTX ", with: "")
             .replacingOccurrences(of: "NVIDIA GeForce GTX ", with: "")
@@ -38,7 +46,35 @@ final class Monitor: ObservableObject {
     @Published var lastUpdate: Date?
 
     private let hosts = [("gpu-server-1", "Server 1"), ("gpu-server-2", "Server 2")]
-    private let query = "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits"
+    private let query = """
+        export LC_ALL=C
+        nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits || exit
+        printf '%s\\n' GPULIGHT_PROCESSES
+        apps=$(nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader,nounits) || exit
+        printf '%s\\n' "$apps"
+        printf '%s\\n' GPULIGHT_OWNERS
+        uid=$(id -u) || exit
+        printf '%s\\n' "$apps" | while IFS=, read -r uuid pid; do
+            set -- $pid
+            case "${1:-}" in ''|*[!0-9]*) continue ;; esac
+            pid=$1
+            owner=$(ps -o euid= -p "$pid") || continue
+            set -- $owner
+            case "${1:-}" in ''|*[!0-9]*) continue ;; esac
+            if [ "$1" = "$uid" ]; then
+                printf '%s,%s\\n' "$uuid" SELF
+            else
+                account=$(ps -o euser:128= -p "$pid") || continue
+                set -- $account
+                case "${1:-}" in ''|*[!a-zA-Z0-9_.-]*) continue ;; esac
+                printf '%s,user:%s\\n' "$uuid" "$1"
+            fi
+        done
+        printf '%s\\n' GPULIGHT_END
+        """
+    // 按服务器别名配置 Unix 账号对应的姓名缩写。
+    private static let ownerAliases: [String: [String: String]] = [:]
+    private var refreshing: Set<String> = []
     private var timer: Timer?
 
     init() {
@@ -51,16 +87,18 @@ final class Monitor: ObservableObject {
 
     var totalFree: Int { servers.reduce(0) { $0 + $1.freeCount } }
     var totalCount: Int { servers.reduce(0) { $0 + $1.gpus.count } }
-    var anyError: Bool { servers.contains { $0.error != nil } }
+    var anyError: Bool { servers.contains { $0.error != nil || $0.gpus.contains(where: \.isUnknown) } }
 
     func refresh() {
         for idx in servers.indices {
             let alias = servers[idx].alias
+            guard refreshing.insert(alias).inserted else { continue }
             let label = servers[idx].label
             DispatchQueue.global(qos: .utility).async {
                 let (out, err, code) = Self.runSSH(alias, self.query)
                 let status = Self.parse(alias: alias, label: label, output: out, stderr: err, code: code)
                 DispatchQueue.main.async {
+                    self.refreshing.remove(alias)
                     if let i = self.servers.firstIndex(where: { $0.alias == alias }) {
                         self.servers[i] = status
                         self.lastUpdate = Date()
@@ -71,6 +109,11 @@ final class Monitor: ObservableObject {
     }
 
     // MARK: SSH 与解析
+
+    private final class PipeOutput: @unchecked Sendable {
+        // The reader publishes once, before leaving the dispatch group.
+        var data = Data()
+    }
 
     private static func runSSH(_ alias: String, _ command: String) -> (String, String, Int32) {
         let p = Process()
@@ -88,9 +131,22 @@ final class Monitor: ObservableObject {
             log(alias, "spawn失败: \(error.localizedDescription)")
             return ("", "spawn失败", -1)
         }
-        p.waitUntilExit()
+        let timeout = DispatchWorkItem {
+            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
+        let stderr = DispatchGroup()
+        let stderrBuffer = PipeOutput()
+        stderr.enter()
+        DispatchQueue.global(qos: .utility).async {
+            stderrBuffer.data = err.fileHandleForReading.readDataToEndOfFile()
+            stderr.leave()
+        }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        let e = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        p.waitUntilExit()
+        timeout.cancel()
+        stderr.wait()
+        let e = String(data: stderrBuffer.data, encoding: .utf8) ?? ""
         let outStr = String(data: data, encoding: .utf8) ?? ""
         log(alias, "exit=\(p.terminationStatus) stdout=\(data.count)B stderr=\(e.prefix(200))")
         return (outStr, e, p.terminationStatus)
@@ -110,16 +166,47 @@ final class Monitor: ObservableObject {
 
     private static func parse(alias: String, label: String, output: String, stderr: String, code: Int32) -> ServerStatus {
         var status = ServerStatus(alias: alias, label: label)
+        let lines = output.split(whereSeparator: \.isNewline).map(String.init)
+        let metrics = lines.prefix { $0 != "GPULIGHT_PROCESSES" }
+        func fields(_ line: String) -> [String] {
+            line.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        let gpuIDs = Set(metrics.compactMap { line -> String? in
+            let parts = fields(line)
+            return parts.count == 6 ? parts[1] : nil
+        })
+        var occupied: Set<String>?
+        var ownerLabels: [String: Set<String>] = [:]
+        if code == 0, lines.last == "GPULIGHT_END",
+           let start = lines.firstIndex(of: "GPULIGHT_PROCESSES"),
+           let owners = lines.firstIndex(of: "GPULIGHT_OWNERS"), start < owners {
+            let rows = lines[(start + 1)..<owners].map(fields)
+            if rows.allSatisfy({ $0.count == 2 && gpuIDs.contains($0[0]) && (Int($0[1]) ?? 0) > 0 }) {
+                occupied = Set(rows.map { $0[0] })
+                for line in lines[(owners + 1)..<(lines.count - 1)] {
+                    let parts = fields(line)
+                    guard parts.count == 2, occupied?.contains(parts[0]) == true else { continue }
+                    let owner = parts[1]
+                    if owner == "SELF" {
+                        ownerLabels[parts[0], default: []].insert("本账号")
+                    } else if owner.hasPrefix("user:") {
+                        let account = String(owner.dropFirst(5))
+                        let label = ownerAliases[alias]?[account] ?? String(account.prefix(8))
+                        ownerLabels[parts[0], default: []].insert(label)
+                    }
+                }
+            }
+        }
         var gpus: [GPUInfo] = []
-        for line in output.split(separator: "\n") {
-            let parts = line.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            func num(_ s: String) -> Int? { Int(s.filter(\.isNumber)) }
-            guard parts.count >= 5,
-                  let idx = num(parts[0]),
-                  let util = num(parts[2]),
-                  let used = num(parts[3]),
-                  let total = num(parts[4]) else { continue }
-            gpus.append(GPUInfo(index: idx, name: parts[1], util: util, memUsed: used, memTotal: total))
+        for line in metrics {
+            let parts = fields(line)
+            guard parts.count == 6, let idx = Int(parts[0]), parts[1].hasPrefix("GPU-"),
+                  let util = Int(parts[3]), (0...100).contains(util),
+                  let used = Int(parts[4]), let total = Int(parts[5]),
+                  total > 0, (0...total).contains(used) else { continue }
+            gpus.append(GPUInfo(index: idx, name: parts[2], util: util, memUsed: used, memTotal: total,
+                                hasComputeProcess: occupied?.contains(parts[1]),
+                                ownerLabels: (ownerLabels[parts[1]] ?? []).sorted()))
         }
         if gpus.isEmpty {
             status.error = stderr.split(separator: "\n").first.map(String.init) ?? (code == 0 ? "无输出" : "exit \(code)")
@@ -139,18 +226,20 @@ private struct GPURow: View {
         VStack(spacing: 3) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(g.isFree ? Color.green : Color.red)
+                    .fill(g.statusColor)
                     .frame(width: 7, height: 7)
                 Text("\(g.index) · \(g.shortName)")
                     .font(.system(size: 12, weight: .medium))
                 Spacer()
-                Text(g.isFree ? "空闲" : "忙")
+                Text(g.statusLabel)
+                    .lineLimit(1)
+                    .help(g.statusLabel)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(g.isFree ? Color(red: 0.05, green: 0.55, blue: 0.25) : Color(red: 0.80, green: 0.05, blue: 0.10))
+                    .foregroundStyle(g.statusColor)
             }
             HStack(spacing: 8) {
                 ProgressView(value: Double(g.util) / 100)
-                    .tint(g.isFree ? Color.green : Color.red)
+                    .tint(g.statusColor)
                     .scaleEffect(x: 1, y: 0.55, anchor: .center)
                     .frame(height: 4)
                 Text("\(g.util)%")
@@ -175,7 +264,7 @@ private struct ServerCard: View {
                 Text(s.label).font(.system(size: 12, weight: .bold))
                 Spacer()
                 if s.error == nil {
-                    Text("\(s.freeCount)/\(s.gpus.count) 空闲")
+                    Text(s.gpus.contains(where: \.isUnknown) ? "状态未知" : "\(s.freeCount)/\(s.gpus.count) 空闲")
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
