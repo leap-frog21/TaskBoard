@@ -285,27 +285,26 @@ private struct ServerCard: View {
 
 private struct PanelView: View {
     @ObservedObject var monitor: Monitor
+    @ObservedObject var taskMonitor: TaskMonitor
+    @State private var selection: String?
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack {
-                Text("GPU 状态").font(.system(size: 13, weight: .bold))
-                Spacer()
-                if let t = monitor.lastUpdate {
-                    Text(t.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
+            if !taskMonitor.entries.isEmpty {
+                TaskTabs(tasks: taskMonitor.entries, selection: $selection)
             }
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(monitor.servers) { ServerCard(s: $0) }
-                }
+            if let error = taskMonitor.registryError {
+                Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange)
             }
-            .frame(height: 470)
+            if let entry = taskMonitor.entries.first(where: { $0.id == selection }) {
+                TaskPage(entry: entry).id(entry.id).frame(height: 470)
+            } else {
+                gpuPage
+            }
             HStack(spacing: 10) {
                 Button {
                     monitor.refresh()
+                    taskMonitor.refresh()
                 } label: {
                     Label("立即刷新", systemImage: "arrow.clockwise")
                         .font(.system(size: 11))
@@ -326,14 +325,56 @@ private struct PanelView: View {
         }
         .padding(12)
         .frame(width: 300)
+        .onAppear { taskMonitor.refresh(newTasksOnly: true) }
+        .onChange(of: taskMonitor.entries.map(\.id)) { ids in
+            if let selection, !ids.contains(selection) { self.selection = nil }
+        }
+    }
+
+    private var gpuPage: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text("GPU 状态").font(.system(size: 13, weight: .bold))
+                Spacer()
+                if let t = monitor.lastUpdate {
+                    Text(t.formatted(date: .omitted, time: .shortened))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(monitor.servers) { ServerCard(s: $0) }
+                }
+            }
+            .frame(height: taskMonitor.entries.isEmpty ? 470 : 445)
+        }
     }
 }
 
 // MARK: - 菜单栏应用
 
 @main
+enum GPULightMain {
+    @MainActor
+    static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if let verb = arguments.first, ["watch", "list", "unwatch", "--help", "-h"].contains(verb) {
+            do {
+                try TaskWatchCLI.run(arguments)
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+        } else {
+            GPULightApp.main()
+        }
+    }
+}
+
 struct GPULightApp: App {
     @StateObject private var monitor = Monitor()
+    @StateObject private var taskMonitor = TaskMonitor()
 
     private var barTitle: String {
         if monitor.anyError && monitor.totalFree == 0 { return "⚠️" }
@@ -343,7 +384,7 @@ struct GPULightApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            PanelView(monitor: monitor)
+            PanelView(monitor: monitor, taskMonitor: taskMonitor)
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: monitor.anyError ? "exclamationmark.circle.fill" : "circle.fill")
