@@ -289,6 +289,7 @@ private struct PanelView: View {
     @State private var selection: String?
 
     var body: some View {
+        let selectedTask = taskMonitor.entries.first { $0.id == selection }
         VStack(spacing: 10) {
             if !taskMonitor.entries.isEmpty {
                 TaskTabs(tasks: taskMonitor.entries, selection: $selection)
@@ -296,7 +297,7 @@ private struct PanelView: View {
             if let error = taskMonitor.registryError {
                 Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange)
             }
-            if let entry = taskMonitor.entries.first(where: { $0.id == selection }) {
+            if let entry = selectedTask {
                 TaskPage(entry: entry).id(entry.id).frame(height: 470)
             } else {
                 gpuPage
@@ -312,6 +313,17 @@ private struct PanelView: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("r", modifiers: .command)
                 Spacer()
+                if let entry = selectedTask {
+                    Button {
+                        taskMonitor.remove(entry.id)
+                    } label: {
+                        Label("移出看板", systemImage: "xmark.circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("停止监控，保留归档、日志和结果文件")
+                }
                 Button {
                     NSApplication.shared.terminate(nil)
                 } label: {

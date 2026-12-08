@@ -183,6 +183,16 @@ final class TaskMonitor: ObservableObject {
         observer?.cancel()
     }
 
+    func remove(_ id: String) {
+        do {
+            try TaskWatchStore.remove(id)
+            entries.removeAll { $0.id == id }
+            registryError = nil
+        } catch {
+            registryError = "移出失败 · \(error.localizedDescription)"
+        }
+    }
+
     func refresh(newTasksOnly: Bool = false) {
         let tasks: [WatchedTask]
         do {
