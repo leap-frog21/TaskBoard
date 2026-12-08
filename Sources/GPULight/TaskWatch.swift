@@ -240,7 +240,7 @@ final class TaskMonitor: ObservableObject {
 
 enum TaskWatchCLI {
     static let usage = """
-        GPULight 2.0 · 任务看板
+        任务看板
         watch file PATH [--name NAME]
         watch slurm JOB --host HOST [--identity KEY_PATH] [--name NAME]
         watch command --name NAME -- /path/to/check-status [ARG ...]

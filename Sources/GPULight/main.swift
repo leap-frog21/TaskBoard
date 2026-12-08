@@ -332,7 +332,7 @@ private struct PanelView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("退出 GPULight")
+                .help("退出任务看板")
             }
         }
         .padding(12)
@@ -405,6 +405,7 @@ struct GPULightApp: App {
                 Text(barTitle)
                     .font(.system(size: 12, weight: .medium))
             }
+            .accessibilityLabel("任务看板 · GPU \(barTitle)")
         }
         .menuBarExtraStyle(.window)
     }
