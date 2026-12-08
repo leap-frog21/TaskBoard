@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>GPULight</string>
     <key>CFBundleIconFile</key>
-    <string>TaskBoardIcon.icns</string>
+    <string>TaskBoardMonochrome.icns</string>
     <key>CFBundleIdentifier</key>
     <string>dev.leap.gpulight</string>
     <key>CFBundleName</key>
@@ -15,9 +15,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.1.1</string>
+    <string>2.1.3</string>
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>8</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
