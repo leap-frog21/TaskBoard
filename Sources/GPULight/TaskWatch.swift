@@ -100,60 +100,153 @@ enum TaskWatchStore {
     private static let directory = URL.applicationSupportDirectory.appendingPathComponent("GPULight", isDirectory: true)
     static let tasks = directory.appendingPathComponent("Tasks", isDirectory: true)
     private static let samples = directory.appendingPathComponent("Samples", isDirectory: true)
+    private static let lockURL = directory.appendingPathComponent(".registry.lock")
 
     static func prepare() throws {
         try FileManager.default.createDirectory(at: tasks, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: samples, withIntermediateDirectories: true)
     }
 
-    static func register(name: String, source: TaskSource) throws -> WatchedTask {
+    private static func withRegistryLock<T>(_ body: () throws -> T) throws -> T {
         try prepare()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let id = try SHA256.hash(data: encoder.encode(source)).prefix(12)
-            .map { String(format: "%02x", Int($0)) }.joined()
-        let task = WatchedTask(id: id, generation: UUID(), name: name, source: source, createdAt: Date())
-        try encoder.encode(task).write(to: tasks.appendingPathComponent("\(id).json"), options: .atomic)
-        TaskHistoryStore.recordRegistration(task)
-        return task
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else {
+            throw TaskWatchError(message: "无法打开任务注册锁文件（errno \(errno)）。")
+        }
+        guard flock(fd, LOCK_EX) == 0 else {
+            let code = errno
+            close(fd)
+            throw TaskWatchError(message: "无法获取任务注册锁（errno \(code)）。")
+        }
+        defer {
+            flock(fd, LOCK_UN)
+            close(fd)
+        }
+        return try body()
+    }
+
+    private static func sampleURL(for task: WatchedTask) -> URL {
+        samples.appendingPathComponent("\(task.id)-\(task.generation.uuidString).json")
+    }
+
+    private static func legacySampleURL(for id: String) -> URL {
+        samples.appendingPathComponent("\(id).json")
+    }
+
+    private static func loadSampleUnlocked(for task: WatchedTask) -> TaskSample? {
+        for url in [sampleURL(for: task), legacySampleURL(for: task.id)] {
+            if let data = try? Data(contentsOf: url),
+               let sample = try? JSONDecoder().decode(TaskSample.self, from: data),
+               sample.generation == task.generation {
+                return sample
+            }
+        }
+        return nil
+    }
+
+    static func register(name: String, source: TaskSource) throws -> WatchedTask {
+        let result: (task: WatchedTask, replaced: (WatchedTask, TaskSample?)?) = try withRegistryLock {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let id = try SHA256.hash(data: encoder.encode(source)).prefix(12)
+                .map { String(format: "%02x", Int($0)) }.joined()
+            let taskURL = tasks.appendingPathComponent("\(id).json")
+            var replaced: (WatchedTask, TaskSample?)?
+            if let oldData = try? Data(contentsOf: taskURL),
+               let oldTask = try? JSONDecoder().decode(WatchedTask.self, from: oldData) {
+                let oldSample = loadSampleUnlocked(for: oldTask)
+                replaced = (oldTask, oldSample)
+                try? FileManager.default.removeItem(at: sampleURL(for: oldTask))
+                try? FileManager.default.removeItem(at: legacySampleURL(for: oldTask.id))
+            }
+            let task = WatchedTask(id: id, generation: UUID(), name: name, source: source, createdAt: Date())
+            try encoder.encode(task).write(to: taskURL, options: .atomic)
+            return (task, replaced)
+        }
+
+        if let (oldTask, oldSample) = result.replaced {
+            _ = try? TaskHistoryStore.recordRemoval(task: oldTask, sample: oldSample)
+        }
+        do {
+            _ = try TaskHistoryStore.recordRegistration(result.task)
+        } catch {
+            FileHandle.standardError.write(Data("警告：任务已登记，但历史记录写入失败：\(error.localizedDescription)\n".utf8))
+        }
+        return result.task
     }
 
     static func list() throws -> [WatchedTask] {
-        try prepare()
-        return try FileManager.default.contentsOfDirectory(at: tasks, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-            .compactMap { url -> WatchedTask? in
-                guard let data = try? Data(contentsOf: url),
-                      let task = try? JSONDecoder().decode(WatchedTask.self, from: data),
-                      task.id == url.deletingPathExtension().lastPathComponent else { return nil }
-                return task
-            }
-            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        try withRegistryLock {
+            try FileManager.default.contentsOfDirectory(at: tasks, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+                .compactMap { url -> WatchedTask? in
+                    guard let data = try? Data(contentsOf: url),
+                          let task = try? JSONDecoder().decode(WatchedTask.self, from: data),
+                          task.id == url.deletingPathExtension().lastPathComponent else { return nil }
+                    return task
+                }
+                .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        }
     }
 
     static func loadSample(for task: WatchedTask) -> TaskSample? {
-        guard let data = try? Data(contentsOf: samples.appendingPathComponent("\(task.id).json")),
-              let sample = try? JSONDecoder().decode(TaskSample.self, from: data),
-              sample.generation == task.generation else { return nil }
-        return sample
+        (try? withRegistryLock { loadSampleUnlocked(for: task) }) ?? nil
     }
 
-    static func saveSample(_ sample: TaskSample, for task: WatchedTask) throws {
-        try JSONEncoder().encode(sample)
-            .write(to: samples.appendingPathComponent("\(task.id).json"), options: .atomic)
+    @discardableResult
+    static func saveSample(_ sample: TaskSample, for task: WatchedTask) throws -> Bool {
+        try withRegistryLock {
+            let taskURL = tasks.appendingPathComponent("\(task.id).json")
+            guard let data = try? Data(contentsOf: taskURL),
+                  let current = try? JSONDecoder().decode(WatchedTask.self, from: data),
+                  current.generation == task.generation else {
+                return false
+            }
+            try JSONEncoder().encode(sample)
+                .write(to: sampleURL(for: task), options: .atomic)
+            return true
+        }
     }
 
-    static func remove(_ id: String) throws {
+    @discardableResult
+    static func remove(_ id: String, expectedGeneration: UUID? = nil) throws -> (task: WatchedTask, sample: TaskSample?)? {
         guard id.range(of: "^[0-9a-f]{24}$", options: .regularExpression) != nil else {
             throw TaskWatchError(message: "任务 ID 格式无效。")
         }
-        let taskURL = tasks.appendingPathComponent("\(id).json")
-        if let data = try? Data(contentsOf: taskURL),
-           let task = try? JSONDecoder().decode(WatchedTask.self, from: data) {
-            TaskHistoryStore.recordRemoval(task: task, sample: loadSample(for: task))
+        let removed: (WatchedTask, TaskSample?)? = try withRegistryLock {
+            let taskURL = tasks.appendingPathComponent("\(id).json")
+            guard FileManager.default.fileExists(atPath: taskURL.path) else {
+                if expectedGeneration != nil { return nil }
+                throw TaskWatchError(message: "未找到任务 \(id)。")
+            }
+            let existingTask: WatchedTask?
+            let existingSample: TaskSample?
+            if let data = try? Data(contentsOf: taskURL),
+               let task = try? JSONDecoder().decode(WatchedTask.self, from: data) {
+                if let expectedGeneration, task.generation != expectedGeneration {
+                    return nil
+                }
+                existingTask = task
+                existingSample = loadSampleUnlocked(for: task)
+            } else {
+                existingTask = nil
+                existingSample = nil
+            }
+            try FileManager.default.removeItem(at: taskURL)
+            if let existingTask {
+                try? FileManager.default.removeItem(at: sampleURL(for: existingTask))
+            }
+            try? FileManager.default.removeItem(at: legacySampleURL(for: id))
+            return existingTask.map { ($0, existingSample) }
         }
-        try FileManager.default.removeItem(at: taskURL)
-        try? FileManager.default.removeItem(at: samples.appendingPathComponent("\(id).json"))
+        if let (task, sample) = removed {
+            do {
+                _ = try TaskHistoryStore.recordRemoval(task: task, sample: sample)
+            } catch {
+                FileHandle.standardError.write(Data("警告：任务已移出，但历史记录更新失败：\(error.localizedDescription)\n".utf8))
+            }
+        }
+        return removed
     }
 }
 
@@ -162,6 +255,7 @@ final class TaskMonitor: ObservableObject {
     @Published private(set) var entries: [WatchedTaskState] = []
     @Published private(set) var history: [TaskHistoryRecord] = []
     @Published private(set) var registryError: String?
+    @Published private(set) var historyError: String?
     private var running: Set<UUID> = []
     private var timer: Timer?
     private var observer: DispatchSourceFileSystemObject?
@@ -191,15 +285,24 @@ final class TaskMonitor: ObservableObject {
     }
 
     func reloadHistory() {
-        history = TaskHistoryStore.load()
+        TaskHistoryStore.ioQueue.async { [weak self] in
+            let result = Result { try TaskHistoryStore.loadStrict() }
+            Task { @MainActor [weak self] in
+                self?.applyHistoryResult(result)
+            }
+        }
     }
 
-    func remove(_ id: String) {
+    func remove(_ id: String, generation: UUID) {
         do {
-            try TaskWatchStore.remove(id)
-            entries.removeAll { $0.id == id }
-            reloadHistory()
-            registryError = nil
+            let removed = try TaskWatchStore.remove(id, expectedGeneration: generation)
+            if removed != nil {
+                entries.removeAll { $0.task.generation == generation }
+                registryError = nil
+                reloadHistory()
+            } else {
+                refresh(newTasksOnly: true)
+            }
         } catch {
             registryError = "移出失败 · \(error.localizedDescription)"
         }
@@ -218,8 +321,13 @@ final class TaskMonitor: ObservableObject {
         entries = tasks.map { task in
             existing[task.generation] ?? WatchedTaskState(task: task, sample: TaskWatchStore.loadSample(for: task))
         }
-        TaskHistoryStore.syncActive(entries)
-        reloadHistory()
+        let activeSnapshot = entries.map { (task: $0.task, sample: $0.sample) }
+        TaskHistoryStore.ioQueue.async { [weak self] in
+            let result = Result { try TaskHistoryStore.syncActive(activeSnapshot) }
+            Task { @MainActor [weak self] in
+                self?.applyHistoryResult(result)
+            }
+        }
         for entry in entries {
             let task = entry.task
             guard entry.sample?.status.state.isTerminal != true,
@@ -241,15 +349,33 @@ final class TaskMonitor: ObservableObject {
             let sample = TaskSample(generation: task.generation, status: status, sampledAt: Date())
             entries[index].sample = sample
             do {
-                try TaskWatchStore.saveSample(sample, for: task)
+                let saved = try TaskWatchStore.saveSample(sample, for: task)
+                if !saved {
+                    refresh(newTasksOnly: true)
+                    return
+                }
                 entries[index].error = nil
             } catch {
                 entries[index].error = "状态已更新，缓存保存失败。"
             }
-            TaskHistoryStore.recordSample(sample, for: task)
-            reloadHistory()
+            TaskHistoryStore.ioQueue.async { [weak self] in
+                let historyResult = Result { try TaskHistoryStore.recordSample(sample, for: task) }
+                Task { @MainActor [weak self] in
+                    self?.applyHistoryResult(historyResult)
+                }
+            }
         case .failure(let error):
             entries[index].error = error.localizedDescription
+        }
+    }
+
+    private func applyHistoryResult(_ result: Result<[TaskHistoryRecord], Error>) {
+        switch result {
+        case .success(let records):
+            history = records
+            historyError = nil
+        case .failure(let error):
+            historyError = "历史读写失败 · \(error.localizedDescription)"
         }
     }
 }

@@ -19,15 +19,11 @@ enum BoardConfigStore {
         return config
     }
 
-    static func save(_ config: BoardConfig) {
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(config).write(to: fileURL, options: .atomic)
-        } catch {
-            // 配置写入失败不阻断面板展示。
-        }
+    static func save(_ config: BoardConfig) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(config).write(to: fileURL, options: .atomic)
     }
 }
 
@@ -39,6 +35,7 @@ final class PanelState: ObservableObject {
     @Published var selectedPageID: String
     @Published var showingHistory = false
     @Published var isPinned = false
+    @Published private(set) var configError: String?
 
     init() {
         let loaded = BoardConfigStore.load().pageOrder
@@ -90,18 +87,18 @@ final class PanelState: ObservableObject {
         persist()
     }
 
-    func movePage(_ sourceID: String, to targetID: String) {
-        guard sourceID != targetID,
-              let fromIndex = pageOrder.firstIndex(of: sourceID),
-              let toIndex = pageOrder.firstIndex(of: targetID) else { return }
-        let item = pageOrder.remove(at: fromIndex)
-        pageOrder.insert(item, at: toIndex)
-        persist()
-    }
-
     private func persist() {
-        BoardConfigStore.save(BoardConfig(pageOrder: pageOrder))
+        do {
+            try BoardConfigStore.save(BoardConfig(pageOrder: pageOrder))
+            configError = nil
+        } catch {
+            configError = "当前顺序未保存 · \(error.localizedDescription)"
+        }
     }
+}
+
+final class WeakWindowRef {
+    weak var window: NSWindow?
 }
 
 private final class FloatingBoardPanel: NSPanel {
@@ -168,7 +165,9 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
         let current = panel
         panel = nil
         onCloseHandler = nil
+        current?.delegate = nil
         current?.orderOut(nil)
+        current?.contentView = nil
         current?.close()
     }
 
@@ -178,9 +177,12 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        let current = panel
         panel = nil
         let handler = onCloseHandler
         onCloseHandler = nil
+        current?.delegate = nil
+        current?.contentView = nil
         handler?()
     }
 
@@ -196,20 +198,27 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
     }
 }
 
+private final class WindowObserverView: NSView {
+    var onWindowChange: ((NSWindow?) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?(window)
+    }
+}
+
 struct WindowAccessor: NSViewRepresentable {
     let onResolve: (NSWindow?) -> Void
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            onResolve(view.window)
-        }
+        let view = WindowObserverView()
+        view.onWindowChange = onResolve
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            onResolve(nsView.window)
-        }
+        guard let observer = nsView as? WindowObserverView else { return }
+        observer.onWindowChange = onResolve
+        onResolve(observer.window)
     }
 }

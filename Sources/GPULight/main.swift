@@ -289,7 +289,8 @@ private struct PanelView: View {
     @ObservedObject var panelState: PanelState
     let inPinnedWindow: Bool
     let onTogglePin: (NSRect?, NSWindow?) -> Void
-    @State private var hostingWindow: NSWindow?
+    let onFocusPinnedWindow: (NSWindow?) -> Void
+    @State private var hostingWindowRef = WeakWindowRef()
 
     private var orderedPages: [BoardTabItem] {
         let taskMap = Dictionary(uniqueKeysWithValues: taskMonitor.entries.map { ($0.id, $0) })
@@ -320,6 +321,7 @@ private struct PanelView: View {
                 TaskHistoryView(
                     records: taskMonitor.history,
                     activeGenerations: Set(taskMonitor.entries.map(\.task.generation)),
+                    historyError: taskMonitor.historyError,
                     onClose: { panelState.showingHistory = false }
                 )
                 .frame(height: 495)
@@ -332,6 +334,9 @@ private struct PanelView: View {
                         onMoveLeft: { panelState.movePageLeft($0) },
                         onMoveRight: { panelState.movePageRight($0) }
                     )
+                }
+                if let error = panelState.configError {
+                    Text(error).font(.system(size: 11)).foregroundStyle(.orange)
                 }
                 if let error = taskMonitor.registryError {
                     Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange)
@@ -356,7 +361,7 @@ private struct PanelView: View {
                 Spacer()
                 if !panelState.showingHistory, let entry = selectedTask {
                     Button {
-                        taskMonitor.remove(entry.id)
+                        taskMonitor.remove(entry.id, generation: entry.task.generation)
                     } label: {
                         Label("移出看板", systemImage: "xmark.circle")
                             .font(.system(size: 11))
@@ -382,7 +387,7 @@ private struct PanelView: View {
                 .help(panelState.showingHistory ? "返回看板" : "查看任务历史")
 
                 Button {
-                    onTogglePin(hostingWindow?.frame, inPinnedWindow ? nil : hostingWindow)
+                    onTogglePin(hostingWindowRef.window?.frame, inPinnedWindow ? nil : hostingWindowRef.window)
                 } label: {
                     Image(systemName: panelState.isPinned ? "pin.fill" : "pin")
                         .font(.system(size: 11))
@@ -409,12 +414,17 @@ private struct PanelView: View {
         .padding(12)
         .frame(width: 300)
         .background(WindowAccessor { window in
-            if hostingWindow !== window {
-                hostingWindow = window
+            hostingWindowRef.window = window
+            if !inPinnedWindow, panelState.isPinned, let window {
+                onFocusPinnedWindow(window)
             }
         })
         .onAppear {
             if !inPinnedWindow {
+                if panelState.isPinned {
+                    onFocusPinnedWindow(hostingWindowRef.window)
+                    return
+                }
                 NSApp.activate(ignoringOtherApps: true)
             }
             taskMonitor.refresh(newTasksOnly: true)
@@ -478,6 +488,11 @@ struct GPULightApp: App {
         return "\(free)/\(monitor.totalCount)"
     }
 
+    private func focusPinned(closing popoverWindow: NSWindow?) {
+        popoverWindow?.orderOut(nil)
+        pinController.focus()
+    }
+
     private func togglePin(anchorFrame: NSRect?, popoverWindow: NSWindow?) {
         if panelState.isPinned {
             panelState.isPinned = false
@@ -492,6 +507,9 @@ struct GPULightApp: App {
                 inPinnedWindow: true,
                 onTogglePin: { frame, window in
                     togglePin(anchorFrame: frame, popoverWindow: window)
+                },
+                onFocusPinnedWindow: { window in
+                    focusPinned(closing: window)
                 }
             )
             pinController.show(rootView: pinnedContent, anchorFrame: anchorFrame) {
@@ -509,6 +527,9 @@ struct GPULightApp: App {
                 inPinnedWindow: false,
                 onTogglePin: { frame, window in
                     togglePin(anchorFrame: frame, popoverWindow: window)
+                },
+                onFocusPinnedWindow: { window in
+                    focusPinned(closing: window)
                 }
             )
         } label: {

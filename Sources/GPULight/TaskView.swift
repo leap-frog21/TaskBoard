@@ -158,6 +158,9 @@ struct TaskTabs: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(page.title)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+            .accessibilityAction {
+                selection = page.id
+            }
     }
 }
 

@@ -10,6 +10,7 @@ struct TaskHistoryRecord: Codable, Identifiable {
     var source: TaskSource
     let registeredAt: Date
     var lastUpdatedAt: Date
+    var lastSampledAt: Date?
     var finishedAt: Date?
     var removedAt: Date?
     var finalState: TaskState
@@ -25,21 +26,22 @@ enum TaskHistoryStore {
         .appendingPathComponent("History", isDirectory: true)
     static let fileURL = directory.appendingPathComponent("records.json")
     private static let lockURL = directory.appendingPathComponent(".lock")
+    static let ioQueue = DispatchQueue(label: "dev.leap.gpulight.history", qos: .utility)
 
     static func prepare() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    static func load() -> [TaskHistoryRecord] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let records = try? decoder().decode([TaskHistoryRecord].self, from: data) else {
-            return []
+    static func loadStrict() throws -> [TaskHistoryRecord] {
+        try prepare()
+        return try withLock {
+            try readRecordsUnlocked()
         }
-        return sorted(records)
     }
 
-    static func recordRegistration(_ task: WatchedTask, sample: TaskSample? = nil) {
-        mutate { records in
+    @discardableResult
+    static func recordRegistration(_ task: WatchedTask, sample: TaskSample? = nil) throws -> [TaskHistoryRecord] {
+        try mutate { records in
             if let index = records.firstIndex(where: { $0.id == task.generation }) {
                 records[index].name = task.name
                 records[index].source = task.source
@@ -47,21 +49,7 @@ enum TaskHistoryStore {
                     apply(sample, to: &records[index])
                 }
             } else {
-                var record = TaskHistoryRecord(
-                    id: task.generation,
-                    taskId: task.id,
-                    name: task.name,
-                    source: task.source,
-                    registeredAt: task.createdAt,
-                    lastUpdatedAt: sample?.sampledAt ?? task.createdAt,
-                    finishedAt: nil,
-                    removedAt: nil,
-                    finalState: .unknown,
-                    phase: nil,
-                    detail: nil,
-                    progress: nil,
-                    links: nil
-                )
+                var record = makeRecord(for: task, sample: sample, removedAt: nil)
                 if let sample {
                     apply(sample, to: &record)
                 }
@@ -70,96 +58,65 @@ enum TaskHistoryStore {
         }
     }
 
-    static func recordSample(_ sample: TaskSample, for task: WatchedTask) {
-        mutate { records in
+    @discardableResult
+    static func recordSample(_ sample: TaskSample, for task: WatchedTask) throws -> [TaskHistoryRecord] {
+        try mutate { records in
             if let index = records.firstIndex(where: { $0.id == task.generation }) {
                 apply(sample, to: &records[index])
             } else {
-                var record = TaskHistoryRecord(
-                    id: task.generation,
-                    taskId: task.id,
-                    name: task.name,
-                    source: task.source,
-                    registeredAt: task.createdAt,
-                    lastUpdatedAt: sample.sampledAt,
-                    finishedAt: nil,
-                    removedAt: nil,
-                    finalState: .unknown,
-                    phase: nil,
-                    detail: nil,
-                    progress: nil,
-                    links: nil
-                )
+                var record = makeRecord(for: task, sample: sample, removedAt: nil)
                 apply(sample, to: &record)
                 records.append(record)
             }
         }
     }
 
-    static func recordRemoval(task: WatchedTask, sample: TaskSample?, at date: Date = Date()) {
-        mutate { records in
+    @discardableResult
+    static func recordRemoval(task: WatchedTask, sample: TaskSample?, at date: Date = Date()) throws -> [TaskHistoryRecord] {
+        try mutate { records in
             if let index = records.firstIndex(where: { $0.id == task.generation }) {
                 if let sample {
                     apply(sample, to: &records[index])
                 }
-                records[index].removedAt = date
+                records[index].removedAt = records[index].removedAt ?? date
                 records[index].lastUpdatedAt = max(records[index].lastUpdatedAt, date)
             } else {
-                var record = TaskHistoryRecord(
-                    id: task.generation,
-                    taskId: task.id,
-                    name: task.name,
-                    source: task.source,
-                    registeredAt: task.createdAt,
-                    lastUpdatedAt: max(sample?.sampledAt ?? task.createdAt, date),
-                    finishedAt: nil,
-                    removedAt: date,
-                    finalState: .unknown,
-                    phase: nil,
-                    detail: nil,
-                    progress: nil,
-                    links: nil
-                )
+                var record = makeRecord(for: task, sample: sample, removedAt: date)
                 if let sample {
                     apply(sample, to: &record)
                 }
+                record.lastUpdatedAt = max(record.lastUpdatedAt, date)
                 records.append(record)
             }
         }
     }
 
-    static func syncActive(_ entries: [WatchedTaskState]) {
-        guard !entries.isEmpty else { return }
-        let existing = Set(load().map(\.id))
-        let missing = entries.filter { !existing.contains($0.task.generation) }
-        guard !missing.isEmpty else { return }
-        mutate { records in
-            let current = Set(records.map(\.id))
-            for entry in missing where !current.contains(entry.task.generation) {
-                var record = TaskHistoryRecord(
-                    id: entry.task.generation,
-                    taskId: entry.task.id,
-                    name: entry.task.name,
-                    source: entry.task.source,
-                    registeredAt: entry.task.createdAt,
-                    lastUpdatedAt: entry.sample?.sampledAt ?? entry.task.createdAt,
-                    finishedAt: nil,
-                    removedAt: nil,
-                    finalState: .unknown,
-                    phase: nil,
-                    detail: nil,
-                    progress: nil,
-                    links: nil
-                )
-                if let sample = entry.sample {
-                    apply(sample, to: &record)
+    @discardableResult
+    static func syncActive(_ entries: [(task: WatchedTask, sample: TaskSample?)]) throws -> [TaskHistoryRecord] {
+        try mutate { records in
+            for item in entries {
+                if let index = records.firstIndex(where: { $0.id == item.task.generation }) {
+                    records[index].name = item.task.name
+                    records[index].source = item.task.source
+                    if let sample = item.sample {
+                        apply(sample, to: &records[index])
+                    }
+                } else {
+                    var record = makeRecord(for: item.task, sample: item.sample, removedAt: nil)
+                    if let sample = item.sample {
+                        apply(sample, to: &record)
+                    }
+                    records.append(record)
                 }
-                records.append(record)
             }
         }
     }
 
-    static func exportMarkdown(records: [TaskHistoryRecord], exportedAt: Date = Date()) -> String {
+    static func exportMarkdown(
+        records: [TaskHistoryRecord],
+        activeGenerations: Set<UUID>,
+        exportedAt: Date = Date()
+    ) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -187,8 +144,10 @@ enum TaskHistoryStore {
             }
             if let removedAt = record.removedAt {
                 lines.append("- **移出时间**：\(formatter.string(from: removedAt))")
-            } else {
+            } else if activeGenerations.contains(record.id) {
                 lines.append("- **看板状态**：仍在看板中")
+            } else {
+                lines.append("- **看板状态**：已不在看板中")
             }
             if let phase = record.phase, !phase.isEmpty {
                 lines.append("- **阶段**：\(phase)")
@@ -211,8 +170,31 @@ enum TaskHistoryStore {
         return lines.joined(separator: "\n")
     }
 
+    private static func makeRecord(for task: WatchedTask, sample: TaskSample?, removedAt: Date?) -> TaskHistoryRecord {
+        TaskHistoryRecord(
+            id: task.generation,
+            taskId: task.id,
+            name: task.name,
+            source: task.source,
+            registeredAt: task.createdAt,
+            lastUpdatedAt: sample?.sampledAt ?? task.createdAt,
+            lastSampledAt: nil,
+            finishedAt: nil,
+            removedAt: removedAt,
+            finalState: .unknown,
+            phase: nil,
+            detail: nil,
+            progress: nil,
+            links: nil
+        )
+    }
+
     private static func apply(_ sample: TaskSample, to record: inout TaskHistoryRecord) {
+        if let previous = record.lastSampledAt, sample.sampledAt < previous {
+            return
+        }
         let status = sample.status
+        record.lastSampledAt = sample.sampledAt
         record.finalState = status.state
         record.phase = status.phase ?? status.steps?.last(where: { $0.state == .running || $0.state == .failed })?.name
             ?? status.steps?.last?.name
@@ -234,25 +216,40 @@ enum TaskHistoryStore {
         }
     }
 
-    private static func mutate(_ update: (inout [TaskHistoryRecord]) -> Void) {
-        do {
-            try prepare()
-            let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
-            if fd >= 0 {
-                flock(fd, LOCK_EX)
-            }
-            defer {
-                if fd >= 0 {
-                    flock(fd, LOCK_UN)
-                    close(fd)
-                }
-            }
-            var records = load()
+    private static func readRecordsUnlocked() throws -> [TaskHistoryRecord] {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return []
+        }
+        let data = try Data(contentsOf: fileURL)
+        return sorted(try decoder().decode([TaskHistoryRecord].self, from: data))
+    }
+
+    private static func withLock<T>(_ body: () throws -> T) throws -> T {
+        try prepare()
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else {
+            throw TaskWatchError(message: "无法打开历史锁文件（errno \(errno)）。")
+        }
+        guard flock(fd, LOCK_EX) == 0 else {
+            let code = errno
+            close(fd)
+            throw TaskWatchError(message: "无法获取历史文件锁（errno \(code)）。")
+        }
+        defer {
+            flock(fd, LOCK_UN)
+            close(fd)
+        }
+        return try body()
+    }
+
+    private static func mutate(_ update: (inout [TaskHistoryRecord]) -> Void) throws -> [TaskHistoryRecord] {
+        try withLock {
+            var records = try readRecordsUnlocked()
             update(&records)
-            let data = try encoder().encode(sorted(records))
+            let ordered = sorted(records)
+            let data = try encoder().encode(ordered)
             try data.write(to: fileURL, options: .atomic)
-        } catch {
-            // 历史写入失败不阻断主监控流程。
+            return ordered
         }
     }
 
@@ -273,9 +270,10 @@ enum TaskHistoryStore {
 struct TaskHistoryView: View {
     let records: [TaskHistoryRecord]
     let activeGenerations: Set<UUID>
+    let historyError: String?
     let onClose: () -> Void
     @State private var copiedLink: String?
-    @State private var exportMessage: String?
+    @State private var statusMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -283,15 +281,13 @@ struct TaskHistoryView: View {
                 Button(action: onClose) {
                     Label("返回", systemImage: "chevron.left")
                         .font(.system(size: 11, weight: .medium))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 Text("任务历史")
                     .font(.system(size: 13, weight: .bold))
                 Spacer()
-                Button {
-                    try? TaskHistoryStore.prepare()
-                    NSWorkspace.shared.open(TaskHistoryStore.directory)
-                } label: {
+                Button(action: openHistoryDirectory) {
                     Image(systemName: "folder")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -312,8 +308,15 @@ struct TaskHistoryView: View {
                 .help("导出 Markdown 历史摘要")
             }
 
-            if let exportMessage {
-                Text(exportMessage)
+            if let historyError {
+                Label(historyError, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let statusMessage {
+                Text(statusMessage)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -333,7 +336,7 @@ struct TaskHistoryView: View {
                 .frame(maxWidth: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(records) { record in
                             historyCard(record)
                         }
@@ -452,6 +455,17 @@ struct TaskHistoryView: View {
         }
     }
 
+    private func openHistoryDirectory() {
+        do {
+            try TaskHistoryStore.prepare()
+            if !NSWorkspace.shared.open(TaskHistoryStore.directory) {
+                statusMessage = "无法在 Finder 中打开历史目录。"
+            }
+        } catch {
+            statusMessage = "准备历史目录失败：\(error.localizedDescription)"
+        }
+    }
+
     private func exportMarkdown() {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
@@ -465,12 +479,12 @@ struct TaskHistoryView: View {
         }
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
-            let content = TaskHistoryStore.exportMarkdown(records: records)
+            let content = TaskHistoryStore.exportMarkdown(records: records, activeGenerations: activeGenerations)
             do {
                 try content.write(to: url, atomically: true, encoding: .utf8)
-                exportMessage = "已导出：\(url.lastPathComponent)"
+                statusMessage = "已导出：\(url.lastPathComponent)"
             } catch {
-                exportMessage = "导出失败：\(error.localizedDescription)"
+                statusMessage = "导出失败：\(error.localizedDescription)"
             }
         }
     }
