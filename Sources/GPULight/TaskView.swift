@@ -1,49 +1,113 @@
+import AppKit
 import SwiftUI
 
+struct BoardTabItem: Identifiable, Equatable {
+    let id: String
+    let title: String
+}
+
 struct TaskTabs: View {
-    let tasks: [WatchedTaskState]
-    @Binding var selection: String?
+    let pages: [BoardTabItem]
+    @Binding var selection: String
+    let onMoveToFront: (String) -> Void
+    let onMoveLeft: (String) -> Void
+    let onMoveRight: (String) -> Void
+    let onMove: (String, String) -> Void
+
+    @State private var dropTargetID: String?
 
     var body: some View {
+        let visiblePages = Array(pages.prefix(3))
+        let overflowPages = Array(pages.dropFirst(3))
+
         HStack(spacing: 3) {
-            tab("GPU", id: nil)
-            ForEach(tasks.prefix(2)) { entry in
-                tab(entry.task.name, id: entry.id)
+            ForEach(Array(visiblePages.enumerated()), id: \.element.id) { index, page in
+                tab(page, index: index, totalCount: pages.count)
             }
-            if tasks.count > 2 {
+            if !overflowPages.isEmpty {
+                let currentOverflow = overflowPages.first { $0.id == selection }
                 Menu {
-                    ForEach(tasks.dropFirst(2)) { entry in
-                        Button(entry.task.name) { selection = entry.id }
+                    ForEach(overflowPages) { page in
+                        Button {
+                            selection = page.id
+                        } label: {
+                            if page.id == selection {
+                                Label(page.title, systemImage: "checkmark")
+                            } else {
+                                Text(page.title)
+                            }
+                        }
+                    }
+                    if let currentOverflow {
+                        Divider()
+                        Button("将「\(currentOverflow.title)」移到首位") {
+                            onMoveToFront(currentOverflow.id)
+                        }
                     }
                 } label: {
-                    let current = tasks.dropFirst(2).first { $0.id == selection }
-                    Label(current?.task.name ?? "更多", systemImage: "ellipsis")
+                    Label(currentOverflow?.title ?? "更多", systemImage: "ellipsis")
                         .lineLimit(1)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11, weight: currentOverflow == nil ? .medium : .semibold))
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 4)
                         .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(Color.primary.opacity(currentOverflow == nil ? 0.001 : 0.12))
+                        )
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize(horizontal: false, vertical: true)
+                .help(currentOverflow?.title ?? "更多页面")
             }
         }
         .padding(3)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
     }
 
-    private func tab(_ name: String, id: String?) -> some View {
-        Button {
-            selection = id
+    private func tab(_ page: BoardTabItem, index: Int, totalCount: Int) -> some View {
+        let isSelected = selection == page.id
+        let isDropTarget = dropTargetID == page.id
+        return Button {
+            selection = page.id
         } label: {
-            Text(name)
-                .font(.system(size: 11, weight: selection == id ? .semibold : .medium))
+            Text(page.title)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                 .lineLimit(1)
                 .padding(.vertical, 4)
+                .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(selection == id ? 0.12 : 0)))
+                .background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(Color.primary.opacity(isSelected ? 0.14 : 0.001))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .strokeBorder(Color.accentColor.opacity(isDropTarget ? 0.8 : 0), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(name)
-        .accessibilityAddTraits(selection == id ? .isSelected : [])
+        .help("\(page.title)（可拖拽或右键调整顺序）")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .draggable(page.id)
+        .dropDestination(for: String.self) { items, _ in
+            guard let sourceID = items.first, sourceID != page.id else { return false }
+            onMove(sourceID, page.id)
+            return true
+        } isTargeted: { targeted in
+            dropTargetID = targeted ? page.id : (dropTargetID == page.id ? nil : dropTargetID)
+        }
+        .contextMenu {
+            if index > 0 {
+                Button("移到首位") { onMoveToFront(page.id) }
+                Button("向左移动") { onMoveLeft(page.id) }
+            }
+            if index + 1 < totalCount {
+                Button("向右移动") { onMoveRight(page.id) }
+            }
+        }
     }
 }
 
@@ -122,6 +186,8 @@ struct TaskPage: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(link.path)

@@ -286,21 +286,62 @@ private struct ServerCard: View {
 private struct PanelView: View {
     @ObservedObject var monitor: Monitor
     @ObservedObject var taskMonitor: TaskMonitor
-    @State private var selection: String?
+    @ObservedObject var panelState: PanelState
+    let inPinnedWindow: Bool
+    let onTogglePin: (NSRect?, NSWindow?) -> Void
+    @State private var hostingWindow: NSWindow?
+
+    private var orderedPages: [BoardTabItem] {
+        let taskMap = Dictionary(uniqueKeysWithValues: taskMonitor.entries.map { ($0.id, $0) })
+        var items: [BoardTabItem] = []
+        var seen: Set<String> = []
+        for id in panelState.pageOrder where seen.insert(id).inserted {
+            if id == PanelState.gpuPageID {
+                items.append(BoardTabItem(id: PanelState.gpuPageID, title: "GPU"))
+            } else if let entry = taskMap[id] {
+                items.append(BoardTabItem(id: entry.id, title: entry.task.name))
+            }
+        }
+        if !seen.contains(PanelState.gpuPageID) {
+            items.insert(BoardTabItem(id: PanelState.gpuPageID, title: "GPU"), at: 0)
+        }
+        for entry in taskMonitor.entries where seen.insert(entry.id).inserted {
+            items.append(BoardTabItem(id: entry.id, title: entry.task.name))
+        }
+        return items
+    }
 
     var body: some View {
-        let selectedTask = taskMonitor.entries.first { $0.id == selection }
+        let selectedTask = panelState.selectedPageID == PanelState.gpuPageID
+            ? nil
+            : taskMonitor.entries.first { $0.id == panelState.selectedPageID }
         VStack(spacing: 10) {
-            if !taskMonitor.entries.isEmpty {
-                TaskTabs(tasks: taskMonitor.entries, selection: $selection)
-            }
-            if let error = taskMonitor.registryError {
-                Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange)
-            }
-            if let entry = selectedTask {
-                TaskPage(entry: entry).id(entry.id).frame(height: 470)
+            if panelState.showingHistory {
+                TaskHistoryView(
+                    records: taskMonitor.history,
+                    activeGenerations: Set(taskMonitor.entries.map(\.task.generation)),
+                    onClose: { panelState.showingHistory = false }
+                )
+                .frame(height: 495)
             } else {
-                gpuPage
+                if orderedPages.count > 1 {
+                    TaskTabs(
+                        pages: orderedPages,
+                        selection: $panelState.selectedPageID,
+                        onMoveToFront: { panelState.movePageToFront($0) },
+                        onMoveLeft: { panelState.movePageLeft($0) },
+                        onMoveRight: { panelState.movePageRight($0) },
+                        onMove: { source, target in panelState.movePage(source, to: target) }
+                    )
+                }
+                if let error = taskMonitor.registryError {
+                    Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange)
+                }
+                if let entry = selectedTask {
+                    TaskPage(entry: entry).id(entry.id).frame(height: 470)
+                } else {
+                    gpuPage
+                }
             }
             HStack(spacing: 10) {
                 Button {
@@ -309,27 +350,58 @@ private struct PanelView: View {
                 } label: {
                     Label("立即刷新", systemImage: "arrow.clockwise")
                         .font(.system(size: 11))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("r", modifiers: .command)
                 Spacer()
-                if let entry = selectedTask {
+                if !panelState.showingHistory, let entry = selectedTask {
                     Button {
                         taskMonitor.remove(entry.id)
                     } label: {
                         Label("移出看板", systemImage: "xmark.circle")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("停止监控，保留归档、日志和结果文件")
+                    .help("停止监控并保留到任务历史，归档、日志和结果文件继续保留")
                 }
+                Button {
+                    if !panelState.showingHistory {
+                        taskMonitor.reloadHistory()
+                    }
+                    panelState.showingHistory.toggle()
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 11))
+                        .foregroundStyle(panelState.showingHistory ? Color.accentColor : Color.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(panelState.showingHistory ? "返回看板" : "查看任务历史")
+
+                Button {
+                    onTogglePin(hostingWindow?.frame, inPinnedWindow ? nil : hostingWindow)
+                } label: {
+                    Image(systemName: panelState.isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 11))
+                        .foregroundStyle(panelState.isPinned ? Color.accentColor : Color.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(panelState.isPinned ? "取消固定，恢复菜单栏弹窗" : "固定窗口到桌面前端")
+
                 Button {
                     NSApplication.shared.terminate(nil)
                 } label: {
                     Image(systemName: "power")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("退出任务看板")
@@ -337,9 +409,20 @@ private struct PanelView: View {
         }
         .padding(12)
         .frame(width: 300)
-        .onAppear { taskMonitor.refresh(newTasksOnly: true) }
+        .background(WindowAccessor { window in
+            if hostingWindow !== window {
+                hostingWindow = window
+            }
+        })
+        .onAppear {
+            if !inPinnedWindow {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            taskMonitor.refresh(newTasksOnly: true)
+            panelState.syncTasks(taskMonitor.entries.map(\.id))
+        }
         .onChange(of: taskMonitor.entries.map(\.id)) { ids in
-            if let selection, !ids.contains(selection) { self.selection = nil }
+            panelState.syncTasks(ids)
         }
     }
 
@@ -359,7 +442,7 @@ private struct PanelView: View {
                     ForEach(monitor.servers) { ServerCard(s: $0) }
                 }
             }
-            .frame(height: taskMonitor.entries.isEmpty ? 470 : 445)
+            .frame(height: orderedPages.count <= 1 ? 470 : 445)
         }
     }
 }
@@ -387,6 +470,8 @@ enum GPULightMain {
 struct GPULightApp: App {
     @StateObject private var monitor = Monitor()
     @StateObject private var taskMonitor = TaskMonitor()
+    @StateObject private var panelState = PanelState()
+    private let pinController = PinnedWindowController()
 
     private var barTitle: String {
         if monitor.anyError && monitor.totalFree == 0 { return "⚠️" }
@@ -394,9 +479,39 @@ struct GPULightApp: App {
         return "\(free)/\(monitor.totalCount)"
     }
 
+    private func togglePin(anchorFrame: NSRect?, popoverWindow: NSWindow?) {
+        if panelState.isPinned {
+            panelState.isPinned = false
+            pinController.close()
+        } else {
+            panelState.isPinned = true
+            popoverWindow?.orderOut(nil)
+            let pinnedContent = PanelView(
+                monitor: monitor,
+                taskMonitor: taskMonitor,
+                panelState: panelState,
+                inPinnedWindow: true,
+                onTogglePin: { frame, window in
+                    togglePin(anchorFrame: frame, popoverWindow: window)
+                }
+            )
+            pinController.show(rootView: pinnedContent, anchorFrame: anchorFrame) {
+                panelState.isPinned = false
+            }
+        }
+    }
+
     var body: some Scene {
         MenuBarExtra {
-            PanelView(monitor: monitor, taskMonitor: taskMonitor)
+            PanelView(
+                monitor: monitor,
+                taskMonitor: taskMonitor,
+                panelState: panelState,
+                inPinnedWindow: false,
+                onTogglePin: { frame, window in
+                    togglePin(anchorFrame: frame, popoverWindow: window)
+                }
+            )
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: monitor.anyError ? "exclamationmark.circle.fill" : "circle.fill")

@@ -114,6 +114,7 @@ enum TaskWatchStore {
             .map { String(format: "%02x", Int($0)) }.joined()
         let task = WatchedTask(id: id, generation: UUID(), name: name, source: source, createdAt: Date())
         try encoder.encode(task).write(to: tasks.appendingPathComponent("\(id).json"), options: .atomic)
+        TaskHistoryStore.recordRegistration(task)
         return task
     }
 
@@ -146,7 +147,12 @@ enum TaskWatchStore {
         guard id.range(of: "^[0-9a-f]{24}$", options: .regularExpression) != nil else {
             throw TaskWatchError(message: "任务 ID 格式无效。")
         }
-        try FileManager.default.removeItem(at: tasks.appendingPathComponent("\(id).json"))
+        let taskURL = tasks.appendingPathComponent("\(id).json")
+        if let data = try? Data(contentsOf: taskURL),
+           let task = try? JSONDecoder().decode(WatchedTask.self, from: data) {
+            TaskHistoryStore.recordRemoval(task: task, sample: loadSample(for: task))
+        }
+        try FileManager.default.removeItem(at: taskURL)
         try? FileManager.default.removeItem(at: samples.appendingPathComponent("\(id).json"))
     }
 }
@@ -154,6 +160,7 @@ enum TaskWatchStore {
 @MainActor
 final class TaskMonitor: ObservableObject {
     @Published private(set) var entries: [WatchedTaskState] = []
+    @Published private(set) var history: [TaskHistoryRecord] = []
     @Published private(set) var registryError: String?
     private var running: Set<UUID> = []
     private var timer: Timer?
@@ -183,10 +190,15 @@ final class TaskMonitor: ObservableObject {
         observer?.cancel()
     }
 
+    func reloadHistory() {
+        history = TaskHistoryStore.load()
+    }
+
     func remove(_ id: String) {
         do {
             try TaskWatchStore.remove(id)
             entries.removeAll { $0.id == id }
+            reloadHistory()
             registryError = nil
         } catch {
             registryError = "移出失败 · \(error.localizedDescription)"
@@ -206,6 +218,8 @@ final class TaskMonitor: ObservableObject {
         entries = tasks.map { task in
             existing[task.generation] ?? WatchedTaskState(task: task, sample: TaskWatchStore.loadSample(for: task))
         }
+        TaskHistoryStore.syncActive(entries)
+        reloadHistory()
         for entry in entries {
             let task = entry.task
             guard entry.sample?.status.state.isTerminal != true,
@@ -232,6 +246,8 @@ final class TaskMonitor: ObservableObject {
             } catch {
                 entries[index].error = "状态已更新，缓存保存失败。"
             }
+            TaskHistoryStore.recordSample(sample, for: task)
+            reloadHistory()
         case .failure(let error):
             entries[index].error = error.localizedDescription
         }
