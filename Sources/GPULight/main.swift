@@ -330,8 +330,7 @@ private struct PanelView: View {
                         selection: $panelState.selectedPageID,
                         onMoveToFront: { panelState.movePageToFront($0) },
                         onMoveLeft: { panelState.movePageLeft($0) },
-                        onMoveRight: { panelState.movePageRight($0) },
-                        onMove: { source, target in panelState.movePage(source, to: target) }
+                        onMoveRight: { panelState.movePageRight($0) }
                     )
                 }
                 if let error = taskMonitor.registryError {

@@ -6,15 +6,81 @@ struct BoardTabItem: Identifiable, Equatable {
     let title: String
 }
 
+private final class TabClickNSView: NSView {
+    var onSelect: (() -> Void)?
+    var onMoveToFront: (() -> Void)?
+    var onMoveLeft: (() -> Void)?
+    var onMoveRight: (() -> Void)?
+    var canMoveLeft = false
+    var canMoveRight = false
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        onSelect?()
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard canMoveLeft || canMoveRight else { return nil }
+        let menu = NSMenu()
+        if canMoveLeft {
+            let front = NSMenuItem(title: "移到首位", action: #selector(handleMoveToFront), keyEquivalent: "")
+            front.target = self
+            menu.addItem(front)
+            let left = NSMenuItem(title: "向左移动", action: #selector(handleMoveLeft), keyEquivalent: "")
+            left.target = self
+            menu.addItem(left)
+        }
+        if canMoveRight {
+            let right = NSMenuItem(title: "向右移动", action: #selector(handleMoveRight), keyEquivalent: "")
+            right.target = self
+            menu.addItem(right)
+        }
+        return menu
+    }
+
+    @objc private func handleMoveToFront() { onMoveToFront?() }
+    @objc private func handleMoveLeft() { onMoveLeft?() }
+    @objc private func handleMoveRight() { onMoveRight?() }
+}
+
+private struct TabClickOverlay: NSViewRepresentable {
+    let tooltip: String
+    let canMoveLeft: Bool
+    let canMoveRight: Bool
+    let onSelect: () -> Void
+    let onMoveToFront: () -> Void
+    let onMoveLeft: () -> Void
+    let onMoveRight: () -> Void
+
+    func makeNSView(context: Context) -> TabClickNSView {
+        let view = TabClickNSView()
+        apply(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: TabClickNSView, context: Context) {
+        apply(to: nsView)
+    }
+
+    private func apply(to view: TabClickNSView) {
+        view.toolTip = tooltip
+        view.canMoveLeft = canMoveLeft
+        view.canMoveRight = canMoveRight
+        view.onSelect = onSelect
+        view.onMoveToFront = onMoveToFront
+        view.onMoveLeft = onMoveLeft
+        view.onMoveRight = onMoveRight
+    }
+}
+
 struct TaskTabs: View {
     let pages: [BoardTabItem]
     @Binding var selection: String
     let onMoveToFront: (String) -> Void
     let onMoveLeft: (String) -> Void
     let onMoveRight: (String) -> Void
-    let onMove: (String, String) -> Void
-
-    @State private var dropTargetID: String?
 
     var body: some View {
         let visiblePages = Array(pages.prefix(3))
@@ -68,46 +134,30 @@ struct TaskTabs: View {
 
     private func tab(_ page: BoardTabItem, index: Int, totalCount: Int) -> some View {
         let isSelected = selection == page.id
-        let isDropTarget = dropTargetID == page.id
-        return Button {
-            selection = page.id
-        } label: {
-            Text(page.title)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                .lineLimit(1)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 4)
-                .frame(maxWidth: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.primary.opacity(isSelected ? 0.14 : 0.001))
+        return Text(page.title)
+            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+            .lineLimit(1)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.primary.opacity(isSelected ? 0.14 : 0.001))
+            )
+            .overlay(
+                TabClickOverlay(
+                    tooltip: "\(page.title)（单击切换，右键调整顺序）",
+                    canMoveLeft: index > 0,
+                    canMoveRight: index + 1 < totalCount,
+                    onSelect: { selection = page.id },
+                    onMoveToFront: { onMoveToFront(page.id) },
+                    onMoveLeft: { onMoveLeft(page.id) },
+                    onMoveRight: { onMoveRight(page.id) }
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5)
-                        .strokeBorder(Color.accentColor.opacity(isDropTarget ? 0.8 : 0), lineWidth: 1)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("\(page.title)（可拖拽或右键调整顺序）")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .draggable(page.id)
-        .dropDestination(for: String.self) { items, _ in
-            guard let sourceID = items.first, sourceID != page.id else { return false }
-            onMove(sourceID, page.id)
-            return true
-        } isTargeted: { targeted in
-            dropTargetID = targeted ? page.id : (dropTargetID == page.id ? nil : dropTargetID)
-        }
-        .contextMenu {
-            if index > 0 {
-                Button("移到首位") { onMoveToFront(page.id) }
-                Button("向左移动") { onMoveLeft(page.id) }
-            }
-            if index + 1 < totalCount {
-                Button("向右移动") { onMoveRight(page.id) }
-            }
-        }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(page.title)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
     }
 }
 
