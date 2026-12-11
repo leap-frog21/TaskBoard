@@ -2,14 +2,32 @@ import AppKit
 import Foundation
 import SwiftUI
 
+struct GPUHostConfig: Codable, Equatable {
+    var alias: String
+    var label: String
+}
+
 struct BoardConfig: Codable {
     var pageOrder: [String] = [PanelState.gpuPageID]
+    var gpuHosts: [GPUHostConfig] = []
+
+    init(pageOrder: [String] = [PanelState.gpuPageID], gpuHosts: [GPUHostConfig] = []) {
+        self.pageOrder = pageOrder
+        self.gpuHosts = gpuHosts
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.pageOrder = try container.decodeIfPresent([String].self, forKey: .pageOrder) ?? [PanelState.gpuPageID]
+        self.gpuHosts = try container.decodeIfPresent([GPUHostConfig].self, forKey: .gpuHosts) ?? []
+    }
 }
 
 enum BoardConfigStore {
-    private static let directory = URL.applicationSupportDirectory
+    static let directory = URL.applicationSupportDirectory
         .appendingPathComponent("GPULight", isDirectory: true)
     static let fileURL = directory.appendingPathComponent("config.json")
+    static let debugLogURL = directory.appendingPathComponent("ssh_debug.log")
 
     static func load() -> BoardConfig {
         guard let data = try? Data(contentsOf: fileURL),
@@ -24,6 +42,12 @@ enum BoardConfigStore {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(config).write(to: fileURL, options: .atomic)
+    }
+
+    static func ensureConfigFileExists() {
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            try? save(BoardConfig())
+        }
     }
 }
 
@@ -89,7 +113,9 @@ final class PanelState: ObservableObject {
 
     private func persist() {
         do {
-            try BoardConfigStore.save(BoardConfig(pageOrder: pageOrder))
+            var config = BoardConfigStore.load()
+            config.pageOrder = pageOrder
+            try BoardConfigStore.save(config)
             configError = nil
         } catch {
             configError = "当前顺序未保存 · \(error.localizedDescription)"

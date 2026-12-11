@@ -45,7 +45,7 @@ final class Monitor: ObservableObject {
     @Published var servers: [ServerStatus]
     @Published var lastUpdate: Date?
 
-    private let hosts = [("gpu-server-1", "Server 1"), ("gpu-server-2", "Server 2")]
+    private var hosts: [GPUHostConfig] = []
     private let query = """
         export LC_ALL=C
         nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits || exit
@@ -78,7 +78,8 @@ final class Monitor: ObservableObject {
     private var timer: Timer?
 
     init() {
-        servers = hosts.map { ServerStatus(alias: $0.0, label: $0.1) }
+        hosts = BoardConfigStore.load().gpuHosts
+        servers = hosts.map { ServerStatus(alias: $0.alias, label: $0.label) }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             DispatchQueue.main.async { self.refresh() }
@@ -89,7 +90,23 @@ final class Monitor: ObservableObject {
     var totalCount: Int { servers.reduce(0) { $0 + $1.gpus.count } }
     var anyError: Bool { servers.contains { $0.error != nil || $0.gpus.contains(where: \.isUnknown) } }
 
+    func syncHostsFromConfig() {
+        let configured = BoardConfigStore.load().gpuHosts
+            .filter { !$0.alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard configured != hosts else { return }
+        hosts = configured
+        let existing = Dictionary(uniqueKeysWithValues: servers.map { ($0.alias, $0) })
+        servers = configured.map { host in
+            if let prev = existing[host.alias], prev.label == host.label {
+                return prev
+            }
+            return ServerStatus(alias: host.alias, label: host.label)
+        }
+    }
+
     func refresh() {
+        syncHostsFromConfig()
+        guard !servers.isEmpty else { return }
         for idx in servers.indices {
             let alias = servers[idx].alias
             guard refreshing.insert(alias).inserted else { continue }
@@ -154,7 +171,8 @@ final class Monitor: ObservableObject {
 
     private static func log(_ host: String, _ msg: String) {
         let line = "\(Date()) [\(host)] \(msg)\n"
-        let url = URL(fileURLWithPath: "~/Library/Application Support/GPULight/ssh_debug.log")
+        let url = BoardConfigStore.debugLogURL
+        try? FileManager.default.createDirectory(at: BoardConfigStore.directory, withIntermediateDirectories: true)
         if let handle = try? FileHandle(forWritingTo: url) {
             handle.seekToEndOfFile()
             handle.write(Data(line.utf8))
@@ -350,7 +368,7 @@ private struct PanelView: View {
             HStack(spacing: 10) {
                 Button {
                     monitor.refresh()
-                    taskMonitor.refresh()
+                    taskMonitor.refresh(force: true)
                 } label: {
                     Label("立即刷新", systemImage: "arrow.clockwise")
                         .font(.system(size: 11))
@@ -440,18 +458,55 @@ private struct PanelView: View {
             HStack {
                 Text("GPU 状态").font(.system(size: 13, weight: .bold))
                 Spacer()
-                if let t = monitor.lastUpdate {
+                if let t = monitor.lastUpdate, !monitor.servers.isEmpty {
                     Text(t.formatted(date: .omitted, time: .shortened))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
-            }
-            ScrollView {
-                VStack(spacing: 10) {
-                    ForEach(monitor.servers) { ServerCard(s: $0) }
+                Button {
+                    BoardConfigStore.ensureConfigFileExists()
+                    NSWorkspace.shared.open(BoardConfigStore.fileURL)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .help("打开 config.json 配置 GPU SSH 主机")
             }
-            .frame(height: orderedPages.count <= 1 ? 470 : 445)
+            if monitor.servers.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Image(systemName: "server.rack")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                    Text("尚未配置 GPU 主机")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("点击下方打开 config.json，在 gpuHosts 中添加 ~/.ssh/config 主机别名后点「立即刷新」即可生效；也可直接用命令行登记任务。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12)
+                    Button("打开配置文件") {
+                        BoardConfigStore.ensureConfigFileExists()
+                        NSWorkspace.shared.open(BoardConfigStore.fileURL)
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: orderedPages.count <= 1 ? 470 : 445)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
+            } else {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(monitor.servers) { ServerCard(s: $0) }
+                    }
+                }
+                .frame(height: orderedPages.count <= 1 ? 470 : 445)
+            }
         }
     }
 }
@@ -483,9 +538,26 @@ struct GPULightApp: App {
     private let pinController = PinnedWindowController()
 
     private var barTitle: String {
+        if monitor.servers.isEmpty {
+            return taskMonitor.entries.isEmpty ? "看板" : "\(taskMonitor.entries.count) 任务"
+        }
         if monitor.anyError && monitor.totalFree == 0 { return "⚠️" }
         let free = monitor.totalFree
         return "\(free)/\(monitor.totalCount)"
+    }
+
+    private var barDotColor: Color {
+        if monitor.servers.isEmpty {
+            return taskMonitor.entries.isEmpty ? .secondary : .accentColor
+        }
+        return monitor.totalFree > 0 ? .green : (monitor.anyError ? .orange : .red)
+    }
+
+    private var barIconName: String {
+        if monitor.servers.isEmpty {
+            return "checklist"
+        }
+        return monitor.anyError ? "exclamationmark.circle.fill" : "circle.fill"
     }
 
     private func focusPinned(closing popoverWindow: NSWindow?) {
@@ -534,13 +606,13 @@ struct GPULightApp: App {
             )
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: monitor.anyError ? "exclamationmark.circle.fill" : "circle.fill")
+                Image(systemName: barIconName)
                     .font(.system(size: 9))
-                    .foregroundStyle(monitor.totalFree > 0 ? Color.green : (monitor.anyError ? Color.orange : Color.red))
+                    .foregroundStyle(barDotColor)
                 Text(barTitle)
                     .font(.system(size: 12, weight: .medium))
             }
-            .accessibilityLabel("任务看板 · GPU \(barTitle)")
+            .accessibilityLabel("任务看板 · \(barTitle)")
         }
         .menuBarExtraStyle(.window)
     }

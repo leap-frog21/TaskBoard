@@ -308,7 +308,7 @@ final class TaskMonitor: ObservableObject {
         }
     }
 
-    func refresh(newTasksOnly: Bool = false) {
+    func refresh(newTasksOnly: Bool = false, force: Bool = false) {
         let tasks: [WatchedTask]
         do {
             tasks = try TaskWatchStore.list()
@@ -330,14 +330,30 @@ final class TaskMonitor: ObservableObject {
         }
         for entry in entries {
             let task = entry.task
-            guard entry.sample?.status.state.isTerminal != true,
-                  !newTasksOnly || existing[task.generation] == nil,
+            let isNew = existing[task.generation] == nil
+            guard shouldSample(entry, newTasksOnly: newTasksOnly, isNew: isNew, force: force),
                   running.insert(task.generation).inserted else { continue }
 
             workers.addOperation { [weak self] in
                 let result = Result { try TaskProbe.sample(task.source) }
                 Task { @MainActor in self?.receive(result, for: task) }
             }
+        }
+    }
+
+    private func shouldSample(_ entry: WatchedTaskState, newTasksOnly: Bool, isNew: Bool, force: Bool) -> Bool {
+        if newTasksOnly && !isNew { return false }
+        guard let sample = entry.sample else { return true }
+        if !sample.status.state.isTerminal { return true }
+        switch entry.task.source {
+        case .file(let path):
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+                  let mtime = attrs[.modificationDate] as? Date else {
+                return false
+            }
+            return force || mtime > sample.sampledAt
+        case .command, .slurm:
+            return force
         }
     }
 
