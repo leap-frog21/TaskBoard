@@ -257,9 +257,7 @@ private struct GPURow: View {
             }
             HStack(spacing: 8) {
                 ProgressView(value: Double(g.util) / 100)
-                    .tint(g.statusColor)
-                    .scaleEffect(x: 1, y: 0.55, anchor: .center)
-                    .frame(height: 4)
+                    .progressViewStyle(AlwaysColoredProgressViewStyle(color: g.statusColor))
                 Text("\(g.util)%")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -301,13 +299,35 @@ private struct ServerCard: View {
     }
 }
 
+private struct PinnedPopoverRedirectView: View {
+    let onRedirect: (NSWindow?) -> Void
+    @State private var hostingWindowRef = WeakWindowRef()
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .background(WindowAccessor(
+                onResolve: { window in
+                    hostingWindowRef.window = window
+                },
+                onWindowPresent: { window in
+                    onRedirect(window)
+                }
+            ))
+            .onAppear {
+                if let window = hostingWindowRef.window, window.isVisible {
+                    onRedirect(window)
+                }
+            }
+    }
+}
+
 private struct PanelView: View {
     @ObservedObject var monitor: Monitor
     @ObservedObject var taskMonitor: TaskMonitor
     @ObservedObject var panelState: PanelState
     let inPinnedWindow: Bool
     let onTogglePin: (NSRect?, NSWindow?) -> Void
-    let onFocusPinnedWindow: (NSWindow?) -> Void
     @State private var hostingWindowRef = WeakWindowRef()
 
     private var orderedPages: [BoardTabItem] {
@@ -433,16 +453,9 @@ private struct PanelView: View {
         .frame(width: 300)
         .background(WindowAccessor { window in
             hostingWindowRef.window = window
-            if !inPinnedWindow, panelState.isPinned, let window {
-                onFocusPinnedWindow(window)
-            }
         })
         .onAppear {
-            if !inPinnedWindow {
-                if panelState.isPinned {
-                    onFocusPinnedWindow(hostingWindowRef.window)
-                    return
-                }
+            if !inPinnedWindow, hostingWindowRef.window?.isVisible != false {
                 NSApp.activate(ignoringOtherApps: true)
             }
             taskMonitor.refresh(newTasksOnly: true)
@@ -561,6 +574,7 @@ struct GPULightApp: App {
     }
 
     private func focusPinned(closing popoverWindow: NSWindow?) {
+        guard panelState.isPinned else { return }
         popoverWindow?.orderOut(nil)
         pinController.focus()
     }
@@ -570,8 +584,8 @@ struct GPULightApp: App {
             panelState.isPinned = false
             pinController.close()
         } else {
-            panelState.isPinned = true
             popoverWindow?.orderOut(nil)
+            panelState.isPinned = true
             let pinnedContent = PanelView(
                 monitor: monitor,
                 taskMonitor: taskMonitor,
@@ -579,9 +593,6 @@ struct GPULightApp: App {
                 inPinnedWindow: true,
                 onTogglePin: { frame, window in
                     togglePin(anchorFrame: frame, popoverWindow: window)
-                },
-                onFocusPinnedWindow: { window in
-                    focusPinned(closing: window)
                 }
             )
             pinController.show(rootView: pinnedContent, anchorFrame: anchorFrame) {
@@ -592,18 +603,21 @@ struct GPULightApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            PanelView(
-                monitor: monitor,
-                taskMonitor: taskMonitor,
-                panelState: panelState,
-                inPinnedWindow: false,
-                onTogglePin: { frame, window in
-                    togglePin(anchorFrame: frame, popoverWindow: window)
-                },
-                onFocusPinnedWindow: { window in
+            if panelState.isPinned {
+                PinnedPopoverRedirectView { window in
                     focusPinned(closing: window)
                 }
-            )
+            } else {
+                PanelView(
+                    monitor: monitor,
+                    taskMonitor: taskMonitor,
+                    panelState: panelState,
+                    inPinnedWindow: false,
+                    onTogglePin: { frame, window in
+                        togglePin(anchorFrame: frame, popoverWindow: window)
+                    }
+                )
+            }
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: barIconName)

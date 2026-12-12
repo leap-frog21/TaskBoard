@@ -269,9 +269,7 @@ private struct TaskProgressRow: View {
             if let progress = row.progress, let fraction = progress.fraction {
                 HStack(spacing: 8) {
                     ProgressView(value: fraction)
-                        .tint(color)
-                        .scaleEffect(x: 1, y: 0.55, anchor: .center)
-                        .frame(height: 4)
+                        .progressViewStyle(AlwaysColoredProgressViewStyle(color: color))
                         .accessibilityLabel(row.name)
                     Text("\(progress.done) / \(progress.total)\(progress.unit.map { " " + $0 } ?? "")")
                         .lineLimit(1)

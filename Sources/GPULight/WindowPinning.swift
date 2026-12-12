@@ -128,7 +128,7 @@ final class WeakWindowRef {
 }
 
 private final class FloatingBoardPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
@@ -142,7 +142,6 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
         if let existing = panel {
             existing.contentView = NSHostingView(rootView: rootView)
             existing.orderFrontRegardless()
-            existing.makeKey()
             return
         }
 
@@ -160,6 +159,7 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -184,7 +184,6 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
 
         self.panel = panel
         panel.orderFrontRegardless()
-        panel.makeKey()
     }
 
     func close() {
@@ -199,7 +198,6 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
 
     func focus() {
         panel?.orderFrontRegardless()
-        panel?.makeKey()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -226,25 +224,95 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
 
 private final class WindowObserverView: NSView {
     var onWindowChange: ((NSWindow?) -> Void)?
+    var onWindowPresent: ((NSWindow) -> Void)?
+    private weak var observedWindow: NSWindow?
+
+    deinit {
+        stopObserving()
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateObservedWindow(window)
         onWindowChange?(window)
+        if let window, window.isVisible, window.isKeyWindow {
+            schedulePresent(for: window)
+        }
+    }
+
+    private func updateObservedWindow(_ nextWindow: NSWindow?) {
+        guard observedWindow !== nextWindow else { return }
+        stopObserving()
+        observedWindow = nextWindow
+        guard let nextWindow else { return }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowDidBecomeKey(_:)),
+            name: NSWindow.didBecomeKeyNotification,
+            object: nextWindow
+        )
+    }
+
+    private func stopObserving() {
+        guard let observedWindow else { return }
+        NotificationCenter.default.removeObserver(
+            self,
+            name: NSWindow.didBecomeKeyNotification,
+            object: observedWindow
+        )
+        self.observedWindow = nil
+    }
+
+    @objc private func handleWindowDidBecomeKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window.isVisible else { return }
+        schedulePresent(for: window)
+    }
+
+    private func schedulePresent(for window: NSWindow) {
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, window.isVisible else { return }
+            self.onWindowPresent?(window)
+        }
+    }
+}
+
+struct AlwaysColoredProgressViewStyle: ProgressViewStyle {
+    let color: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fraction = min(max(configuration.fractionCompleted ?? 0, 0), 1)
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let width = proxy.size.width
+            let fillWidth = min(width, max(height * 1.4, width * fraction))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.12))
+                Capsule()
+                    .fill(color)
+                    .frame(width: fillWidth)
+            }
+        }
+        .frame(height: 3.5)
+        .layoutPriority(-1)
     }
 }
 
 struct WindowAccessor: NSViewRepresentable {
     let onResolve: (NSWindow?) -> Void
+    var onWindowPresent: ((NSWindow) -> Void)? = nil
 
     func makeNSView(context: Context) -> NSView {
         let view = WindowObserverView()
         view.onWindowChange = onResolve
+        view.onWindowPresent = onWindowPresent
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let observer = nsView as? WindowObserverView else { return }
         observer.onWindowChange = onResolve
+        observer.onWindowPresent = onWindowPresent
         onResolve(observer.window)
     }
 }
