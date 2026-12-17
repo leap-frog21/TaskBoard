@@ -1,5 +1,7 @@
 # 任务看板 (TaskBoard)
 
+> Minimalist native macOS menu bar utility (Swift / SwiftUI) for monitoring remote NVIDIA GPUs via SSH and tracking long-running local, Slurm, or AI-agent background jobs in a pinned non-intrusive floating window.
+
 极简 macOS 原生菜单栏应用（Swift / SwiftUI），用于实时监控远程 Linux 服务器的 NVIDIA GPU 空闲状态，并统一跟踪本地、Slurm 集群或自定义命令的长任务进度。
 
 ## 核心功能
@@ -67,6 +69,13 @@ board='/Applications/任务看板.app/Contents/MacOS/GPULight'
 "$board" --help
 ```
 
+## 与 AI Agent 联动（自动登记长任务）
+
+本仓库提供一份通用 Agent Skill 模板 [agent-skill/SKILL.md](agent-skill/SKILL.md)（兼容 Codex、Antigravity、Claude Code 等支持 `SKILL.md` 的客户端）：
+
+1. 将 `agent-skill/` 复制或软链到你的全局技能目录（例如 `~/.agents/skills/taskboard/`）。
+2. 此后当 AI Agent 帮你启动 GPU 训练、提交 Slurm 作业、执行大文件同步或批处理导出时，会自动调用命令行将本次运行登记到 macOS 菜单栏任务看板，无需人工盯终端。
+
 ## 从源码构建
 
 在安装了 Xcode Command Line Tools（Swift 5.9+）的 macOS 上运行：
@@ -77,4 +86,15 @@ chmod +x build_app.sh
 open '/Applications/任务看板.app'
 ```
 
-脚本默认使用无个人信息的本地签名（`SIGN_MODE=adhoc`）构建到 `/Applications/任务看板.app`；可通过 `APP_DIR=/path/to/任务看板.app ./build_app.sh` 指定输出路径。
+- 脚本默认使用无个人信息的本地签名（`SIGN_MODE=adhoc`）构建到 `/Applications/任务看板.app`；可通过 `APP_DIR=/path/to/任务看板.app ./build_app.sh` 指定输出路径。
+- **命名说明**：为保持既有配置与 CLI 路径兼容，内部 Swift 模块、可执行文件名（`GPULight`）及配置目录（`~/Library/Application Support/GPULight/`）沿用早期开发代号 `GPULight`。
+
+## 卸载
+
+1. 点击菜单栏图标退出 **任务看板**。
+2. 删除应用程序与本地配置/任务历史目录（如无需保留历史）：
+
+```zsh
+rm -rf '/Applications/任务看板.app'
+rm -rf ~/Library/Application\ Support/GPULight
+```
