@@ -22,11 +22,11 @@ struct TaskHistoryRecord: Codable, Identifiable {
 
 enum TaskHistoryStore {
     static let directory = URL.applicationSupportDirectory
-        .appendingPathComponent("GPULight", isDirectory: true)
+        .appendingPathComponent("TaskBoard", isDirectory: true)
         .appendingPathComponent("History", isDirectory: true)
     static let fileURL = directory.appendingPathComponent("records.json")
     private static let lockURL = directory.appendingPathComponent(".lock")
-    static let ioQueue = DispatchQueue(label: "dev.leap.gpulight.history", qos: .utility)
+    static let ioQueue = DispatchQueue(label: "dev.leap.taskboard.history", qos: .utility)
 
     static func prepare() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

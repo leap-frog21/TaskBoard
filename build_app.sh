@@ -8,7 +8,7 @@ SIGN_MODE="${SIGN_MODE:-adhoc}"
 cd "$ROOT_DIR"
 swift build -c release
 
-BIN_PATH="$ROOT_DIR/.build/release/GPULight"
+BIN_PATH="$ROOT_DIR/.build/release/TaskBoard"
 if [[ ! -x "$BIN_PATH" ]]; then
   echo "Build succeeded but binary not found at $BIN_PATH" >&2
   exit 1
@@ -16,7 +16,7 @@ fi
 
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/GPULight"
+cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/TaskBoard"
 cp "$ROOT_DIR/Packaging/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT_DIR/Packaging/TaskBoardMonochrome.icns" "$APP_DIR/Contents/Resources/TaskBoardMonochrome.icns"
 

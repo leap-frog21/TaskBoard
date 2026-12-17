@@ -15,15 +15,24 @@ description: Automatically register trackable long-running work in the local mac
 
 选择用户可一眼辨认的简短任务名；同一次运行仅登记一次，续接前先用 `list` 核对已有条目。需要移出任务时，先 `list` 确认唯一 ID 再执行 `unwatch`。
 
-重命名或迁移已被监控的本地脚本或目录前，先检查 `~/Library/Application Support/GPULight/Tasks/*.json` 是否引用旧路径；变动后用 `unwatch` + `watch` 同步更新并验证查询返回正常 JSON。
+## 分类标签规范
+
+登记时按任务归属使用 `--tag` 指定分类（可在 `~/Library/Application Support/TaskBoard/config.json` 的 `categories` 中扩展自定义页面）：
+
+- **课题组服务器任务**：固定加 `--tag lab`（进入「课题组」页）。
+- **超算 / Slurm 作业**：建议显式加 `--tag hpc`（进入「超算」页；未传时 `.slurm` 来源也会自动兜底归入「超算」）。
+- **其他长任务**（本机批处理、同步、导出等）：可不传（自动归入「其他」页），或传入在 `config.json` 中新增的自定义分类标签。
+
+重命名或迁移已被监控的本地脚本或目录前，先检查 `~/Library/Application Support/TaskBoard/Tasks/*.json` 是否引用旧路径；变动后用 `unwatch` + `watch` 同步更新并验证查询返回正常 JSON。
 
 ## 常用命令
 
 ```zsh
-board='/Applications/任务看板.app/Contents/MacOS/GPULight'
-"$board" watch slurm JOB_ID --host SSH_ALIAS --name '任务名'
+board='/Applications/任务看板.app/Contents/MacOS/TaskBoard'
+"$board" watch slurm JOB_ID --host SSH_ALIAS --name '任务名' --tag hpc
 "$board" watch file /absolute/path/status.json --name '任务名'
-"$board" watch command --name '任务名' -- /absolute/path/check-status
+"$board" watch command --name '任务名' --tag lab -- /absolute/path/check-status
+"$board" tag TASK_ID lab
 "$board" list
 "$board" unwatch TASK_ID
 ```

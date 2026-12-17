@@ -99,7 +99,7 @@ enum TaskProbe {
 
     private static func run(_ executable: String, _ arguments: [String], directory: String) throws -> Data {
         // Redirect to files so an inherited pipe in a child process cannot stall status collection.
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("GPULight-\(UUID())", isDirectory: true)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("TaskBoard-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         let outputURL = scratch.appendingPathComponent("out")

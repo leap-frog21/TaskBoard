@@ -65,7 +65,24 @@ enum TaskSource: Codable {
         switch self {
         case .file(let path): "本机 · \(URL(fileURLWithPath: path).lastPathComponent)"
         case .command(let executable, _, _): "查询命令 · \(URL(fileURLWithPath: executable).lastPathComponent)"
-        case .slurm(let host, let job, _): "\(host) · Slurm #\(job)"
+        case .slurm(let host, let job, _): "Slurm #\(job) · \(host)"
+        }
+    }
+
+    var typeName: String {
+        switch self {
+        case .file: "file"
+        case .command: "command"
+        case .slurm: "slurm"
+        }
+    }
+
+    var hostSearchableText: String? {
+        switch self {
+        case .file: nil
+        case .command(_, let arguments, _):
+            arguments.isEmpty ? nil : arguments.joined(separator: " ")
+        case .slurm(let host, _, _): host
         }
     }
 }
@@ -76,6 +93,7 @@ struct WatchedTask: Codable, Identifiable {
     let name: String
     let source: TaskSource
     let createdAt: Date
+    var tag: String? = nil
 }
 
 struct TaskSample: Codable {
@@ -85,7 +103,7 @@ struct TaskSample: Codable {
 }
 
 struct WatchedTaskState: Identifiable {
-    let task: WatchedTask
+    var task: WatchedTask
     var sample: TaskSample?
     var error: String?
     var id: String { task.id }
@@ -97,7 +115,7 @@ struct TaskWatchError: LocalizedError {
 }
 
 enum TaskWatchStore {
-    private static let directory = URL.applicationSupportDirectory.appendingPathComponent("GPULight", isDirectory: true)
+    private static let directory = URL.applicationSupportDirectory.appendingPathComponent("TaskBoard", isDirectory: true)
     static let tasks = directory.appendingPathComponent("Tasks", isDirectory: true)
     private static let samples = directory.appendingPathComponent("Samples", isDirectory: true)
     private static let lockURL = directory.appendingPathComponent(".registry.lock")
@@ -144,7 +162,32 @@ enum TaskWatchStore {
         return nil
     }
 
-    static func register(name: String, source: TaskSource) throws -> WatchedTask {
+    static func validateTag(_ raw: String) throws -> String {
+        if raw.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\t" }) {
+            throw TaskWatchError(message: "标签不能包含换行或制表符。")
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw TaskWatchError(message: "标签不能为空；如需清除请使用 --clear。")
+        }
+        guard !trimmed.hasPrefix("-") else {
+            throw TaskWatchError(message: "无效标签「\(trimmed)」：不能以 - 开头；如需清除请使用 --clear。")
+        }
+        return trimmed
+    }
+
+    static func normalizeTag(_ raw: String?) -> String? {
+        guard let raw,
+              !raw.contains(where: { $0 == "\n" || $0 == "\r" || $0 == "\t" }) else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("-") else { return nil }
+        return trimmed
+    }
+
+    static func register(name: String, source: TaskSource, tag: String? = nil) throws -> WatchedTask {
+        let normalizedTag = normalizeTag(tag)
         let result: (task: WatchedTask, replaced: (WatchedTask, TaskSample?)?) = try withRegistryLock {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
@@ -159,7 +202,7 @@ enum TaskWatchStore {
                 try? FileManager.default.removeItem(at: sampleURL(for: oldTask))
                 try? FileManager.default.removeItem(at: legacySampleURL(for: oldTask.id))
             }
-            let task = WatchedTask(id: id, generation: UUID(), name: name, source: source, createdAt: Date())
+            let task = WatchedTask(id: id, generation: UUID(), name: name, source: source, createdAt: Date(), tag: normalizedTag)
             try encoder.encode(task).write(to: taskURL, options: .atomic)
             return (task, replaced)
         }
@@ -173,6 +216,30 @@ enum TaskWatchStore {
             FileHandle.standardError.write(Data("警告：任务已登记，但历史记录写入失败：\(error.localizedDescription)\n".utf8))
         }
         return result.task
+    }
+
+    @discardableResult
+    static func updateTag(_ id: String, expectedGeneration: UUID? = nil, tag: String?) throws -> WatchedTask? {
+        guard id.range(of: "^[0-9a-f]{24}$", options: .regularExpression) != nil else {
+            throw TaskWatchError(message: "任务 ID 格式无效。")
+        }
+        let normalizedTag = normalizeTag(tag)
+        return try withRegistryLock {
+            let taskURL = tasks.appendingPathComponent("\(id).json")
+            guard let data = try? Data(contentsOf: taskURL),
+                  var task = try? JSONDecoder().decode(WatchedTask.self, from: data) else {
+                if expectedGeneration != nil { return nil }
+                throw TaskWatchError(message: "未找到任务 \(id)。")
+            }
+            if let expectedGeneration, task.generation != expectedGeneration {
+                return nil
+            }
+            task.tag = normalizedTag
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            try encoder.encode(task).write(to: taskURL, options: .atomic)
+            return task
+        }
     }
 
     static func list() throws -> [WatchedTask] {
@@ -223,12 +290,17 @@ enum TaskWatchStore {
             let existingSample: TaskSample?
             if let data = try? Data(contentsOf: taskURL),
                let task = try? JSONDecoder().decode(WatchedTask.self, from: data) {
-                if let expectedGeneration, task.generation != expectedGeneration {
-                    return nil
+                if let expectedGeneration {
+                    guard task.id == id, task.generation == expectedGeneration else {
+                        return nil
+                    }
                 }
                 existingTask = task
                 existingSample = loadSampleUnlocked(for: task)
             } else {
+                if expectedGeneration != nil {
+                    throw TaskWatchError(message: "任务文件损坏或无法读取，已保留原文件，请先检查 Tasks/\(id).json。")
+                }
                 existingTask = nil
                 existingSample = nil
             }
@@ -308,6 +380,21 @@ final class TaskMonitor: ObservableObject {
         }
     }
 
+    func setTag(_ id: String, generation: UUID, tag: String?) {
+        do {
+            if let updated = try TaskWatchStore.updateTag(id, expectedGeneration: generation, tag: tag) {
+                if let index = entries.firstIndex(where: { $0.task.generation == generation }) {
+                    entries[index].task = updated
+                }
+                registryError = nil
+            } else {
+                refresh(newTasksOnly: true)
+            }
+        } catch {
+            registryError = "分类更新失败 · \(error.localizedDescription)"
+        }
+    }
+
     func refresh(newTasksOnly: Bool = false, force: Bool = false) {
         let tasks: [WatchedTask]
         do {
@@ -319,7 +406,11 @@ final class TaskMonitor: ObservableObject {
         }
         let existing = Dictionary(uniqueKeysWithValues: entries.map { ($0.task.generation, $0) })
         entries = tasks.map { task in
-            existing[task.generation] ?? WatchedTaskState(task: task, sample: TaskWatchStore.loadSample(for: task))
+            if var prev = existing[task.generation] {
+                prev.task = task
+                return prev
+            }
+            return WatchedTaskState(task: task, sample: TaskWatchStore.loadSample(for: task))
         }
         let activeSnapshot = entries.map { (task: $0.task, sample: $0.sample) }
         TaskHistoryStore.ioQueue.async { [weak self] in
@@ -399,11 +490,15 @@ final class TaskMonitor: ObservableObject {
 enum TaskWatchCLI {
     static let usage = """
         任务看板
-        watch file PATH [--name NAME]
-        watch slurm JOB --host HOST [--identity KEY_PATH] [--name NAME]
-        watch command --name NAME -- /path/to/check-status [ARG ...]
+        watch file PATH [--name NAME] [--tag TAG]
+        watch slurm JOB --host HOST [--identity KEY_PATH] [--name NAME] [--tag TAG]
+        watch command --name NAME [--tag TAG] -- /path/to/check-status [ARG ...]
+        tag ID (TAG | --clear)
         list
         unwatch ID
+
+        分类标签默认内置 lab（课题组）、hpc（超算）与 other（其他）；
+        可在 ~/Library/Application Support/TaskBoard/config.json 的 categories 中自定义扩展页面。
 
         状态文件或只读命令的 stdout 示例
         {"state":"running","phase":"上传分卷","progress":{"done":2,"total":6,"unit":"卷"}}
@@ -416,8 +511,22 @@ enum TaskWatchCLI {
         switch arguments.first {
         case "watch":
             try register(Array(arguments.dropFirst()))
+        case "tag" where arguments.count == 3:
+            let id = arguments[1]
+            let raw = arguments[2]
+            let newTag: String? = (raw == "--clear") ? nil : try TaskWatchStore.validateTag(raw)
+            if let updated = try TaskWatchStore.updateTag(id, tag: newTag) {
+                let tagText = updated.tag.map { " [\($0)]" } ?? "（自动识别）"
+                print("已更新分类 \(updated.name) · \(updated.id)\(tagText)")
+            }
         case "list" where arguments.count == 1:
-            for task in try TaskWatchStore.list() { print("\(task.id)\t\(task.name)\t\(task.source.label)") }
+            for task in try TaskWatchStore.list() {
+                if let tag = task.tag, !tag.isEmpty {
+                    print("\(task.id)\t\(task.name)\t\(task.source.label)\t[\(tag)]")
+                } else {
+                    print("\(task.id)\t\(task.name)\t\(task.source.label)")
+                }
+            }
         case "unwatch" where arguments.count == 2:
             try TaskWatchStore.remove(arguments[1])
         case "--help", "-h":
@@ -438,7 +547,7 @@ enum TaskWatchCLI {
         }
         let value = type == "command" || options.isEmpty ? nil : options.removeFirst()
         var flags: [String: String] = [:]
-        let supported: Set<String> = type == "slurm" ? ["--name", "--host", "--identity"] : ["--name"]
+        let supported: Set<String> = type == "slurm" ? ["--name", "--host", "--identity", "--tag"] : ["--name", "--tag"]
         while !options.isEmpty {
             let flag = options.removeFirst()
             guard supported.contains(flag), flags[flag] == nil, !options.isEmpty,
@@ -473,8 +582,10 @@ enum TaskWatchCLI {
         }
         let name = (flags["--name"] ?? defaultName).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw TaskWatchError(message: "任务名不能为空。") }
-        let registered = try TaskWatchStore.register(name: name, source: source)
-        print("已登记 \(registered.name) · \(registered.id)")
+        let validatedTag = try flags["--tag"].map { try TaskWatchStore.validateTag($0) }
+        let registered = try TaskWatchStore.register(name: name, source: source, tag: validatedTag)
+        let tagSuffix = registered.tag.map { " [\($0)]" } ?? ""
+        print("已登记 \(registered.name) · \(registered.id)\(tagSuffix)")
     }
 
     private static func absolutePath(_ value: String) -> String {

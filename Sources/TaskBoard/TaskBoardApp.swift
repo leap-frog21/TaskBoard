@@ -49,10 +49,10 @@ final class Monitor: ObservableObject {
     private let query = """
         export LC_ALL=C
         nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits || exit
-        printf '%s\\n' GPULIGHT_PROCESSES
+        printf '%s\\n' TASKBOARD_PROCESSES
         apps=$(nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader,nounits) || exit
         printf '%s\\n' "$apps"
-        printf '%s\\n' GPULIGHT_OWNERS
+        printf '%s\\n' TASKBOARD_OWNERS
         uid=$(id -u) || exit
         printf '%s\\n' "$apps" | while IFS=, read -r uuid pid; do
             set -- $pid
@@ -70,7 +70,7 @@ final class Monitor: ObservableObject {
                 printf '%s,user:%s\\n' "$uuid" "$1"
             fi
         done
-        printf '%s\\n' GPULIGHT_END
+        printf '%s\\n' TASKBOARD_END
         """
     // 按服务器别名配置 Unix 账号对应的姓名缩写。
     private static let ownerAliases: [String: [String: String]] = [:]
@@ -78,7 +78,8 @@ final class Monitor: ObservableObject {
     private var timer: Timer?
 
     init() {
-        hosts = BoardConfigStore.load().gpuHosts
+        let rawHosts = (try? BoardConfigStore.loadStrict().gpuHosts) ?? []
+        hosts = Self.deduplicatedHosts(rawHosts)
         servers = hosts.map { ServerStatus(alias: $0.alias, label: $0.label) }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
@@ -86,16 +87,27 @@ final class Monitor: ObservableObject {
         }
     }
 
+    private static func deduplicatedHosts(_ raw: [GPUHostConfig]) -> [GPUHostConfig] {
+        var seen: Set<String> = []
+        var result: [GPUHostConfig] = []
+        for host in raw {
+            let alias = host.alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !alias.isEmpty, seen.insert(alias).inserted else { continue }
+            result.append(GPUHostConfig(alias: alias, label: host.label))
+        }
+        return result
+    }
+
     var totalFree: Int { servers.reduce(0) { $0 + $1.freeCount } }
     var totalCount: Int { servers.reduce(0) { $0 + $1.gpus.count } }
     var anyError: Bool { servers.contains { $0.error != nil || $0.gpus.contains(where: \.isUnknown) } }
 
     func syncHostsFromConfig() {
-        let configured = BoardConfigStore.load().gpuHosts
-            .filter { !$0.alias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard let loaded = try? BoardConfigStore.loadStrict() else { return }
+        let configured = Self.deduplicatedHosts(loaded.gpuHosts)
         guard configured != hosts else { return }
         hosts = configured
-        let existing = Dictionary(uniqueKeysWithValues: servers.map { ($0.alias, $0) })
+        let existing = Dictionary(servers.map { ($0.alias, $0) }, uniquingKeysWith: { first, _ in first })
         servers = configured.map { host in
             if let prev = existing[host.alias], prev.label == host.label {
                 return prev
@@ -185,7 +197,7 @@ final class Monitor: ObservableObject {
     private static func parse(alias: String, label: String, output: String, stderr: String, code: Int32) -> ServerStatus {
         var status = ServerStatus(alias: alias, label: label)
         let lines = output.split(whereSeparator: \.isNewline).map(String.init)
-        let metrics = lines.prefix { $0 != "GPULIGHT_PROCESSES" }
+        let metrics = lines.prefix { $0 != "TASKBOARD_PROCESSES" }
         func fields(_ line: String) -> [String] {
             line.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         }
@@ -195,9 +207,9 @@ final class Monitor: ObservableObject {
         })
         var occupied: Set<String>?
         var ownerLabels: [String: Set<String>] = [:]
-        if code == 0, lines.last == "GPULIGHT_END",
-           let start = lines.firstIndex(of: "GPULIGHT_PROCESSES"),
-           let owners = lines.firstIndex(of: "GPULIGHT_OWNERS"), start < owners {
+        if code == 0, lines.last == "TASKBOARD_END",
+           let start = lines.firstIndex(of: "TASKBOARD_PROCESSES"),
+           let owners = lines.firstIndex(of: "TASKBOARD_OWNERS"), start < owners {
             let rows = lines[(start + 1)..<owners].map(fields)
             if rows.allSatisfy({ $0.count == 2 && gpuIDs.contains($0[0]) && (Int($0[1]) ?? 0) > 0 }) {
                 occupied = Set(rows.map { $0[0] })
@@ -330,30 +342,57 @@ private struct PanelView: View {
     let onTogglePin: (NSRect?, NSWindow?) -> Void
     @State private var hostingWindowRef = WeakWindowRef()
 
+    private var visiblePageIDs: [String] {
+        panelState.visiblePageIDs(for: taskMonitor.entries)
+    }
+
     private var orderedPages: [BoardTabItem] {
-        let taskMap = Dictionary(uniqueKeysWithValues: taskMonitor.entries.map { ($0.id, $0) })
-        var items: [BoardTabItem] = []
-        var seen: Set<String> = []
-        for id in panelState.pageOrder where seen.insert(id).inserted {
-            if id == PanelState.gpuPageID {
-                items.append(BoardTabItem(id: PanelState.gpuPageID, title: "GPU"))
-            } else if let entry = taskMap[id] {
-                items.append(BoardTabItem(id: entry.id, title: entry.task.name))
+        visiblePageIDs.map { pageID in
+            if pageID == PanelState.gpuPageID {
+                return BoardTabItem(id: PanelState.gpuPageID, title: "GPU", count: nil, statusColor: nil)
             }
+            let catEntries = panelState.orderedEntries(for: pageID, from: taskMonitor.entries)
+            return BoardTabItem(
+                id: pageID,
+                title: panelState.categoryTitle(for: pageID),
+                count: catEntries.count,
+                statusColor: aggregateStatusColor(for: catEntries)
+            )
         }
-        if !seen.contains(PanelState.gpuPageID) {
-            items.insert(BoardTabItem(id: PanelState.gpuPageID, title: "GPU"), at: 0)
+    }
+
+    private func aggregateStatusColor(for entries: [WatchedTaskState]) -> Color? {
+        guard !entries.isEmpty else { return nil }
+        if entries.contains(where: { $0.error != nil || $0.sample?.status.state == .failed }) {
+            return .red
         }
-        for entry in taskMonitor.entries where seen.insert(entry.id).inserted {
-            items.append(BoardTabItem(id: entry.id, title: entry.task.name))
+        if entries.contains(where: { $0.sample?.status.state == .running }) {
+            return .blue
         }
-        return items
+        if entries.contains(where: { $0.sample?.status.state == .waiting }) {
+            return .orange
+        }
+        if entries.allSatisfy({ $0.sample?.status.state == .completed }) {
+            return .green
+        }
+        return .gray
+    }
+
+    private var entriesSyncSignature: [String] {
+        taskMonitor.entries.map { entry in
+            "\(entry.id):\(entry.task.generation.uuidString):\(entry.task.tag ?? ""):\(panelState.categoryID(for: entry.task))"
+        }
     }
 
     var body: some View {
-        let selectedTask = panelState.selectedPageID == PanelState.gpuPageID
-            ? nil
-            : taskMonitor.entries.first { $0.id == panelState.selectedPageID }
+        let currentVisibleIDs = visiblePageIDs
+        let isCategorySelected = panelState.selectedPageID != PanelState.gpuPageID
+            && currentVisibleIDs.contains(panelState.selectedPageID)
+        let activeCategoryID = isCategorySelected ? panelState.selectedPageID : nil
+        let activeCategoryEntries = activeCategoryID.map {
+            panelState.orderedEntries(for: $0, from: taskMonitor.entries)
+        } ?? []
+
         VStack(spacing: 10) {
             if panelState.showingHistory {
                 TaskHistoryView(
@@ -369,8 +408,8 @@ private struct PanelView: View {
                         pages: orderedPages,
                         selection: $panelState.selectedPageID,
                         onMoveToFront: { panelState.movePageToFront($0) },
-                        onMoveLeft: { panelState.movePageLeft($0) },
-                        onMoveRight: { panelState.movePageRight($0) }
+                        onMoveLeft: { panelState.movePageLeft($0, visibleIDs: currentVisibleIDs) },
+                        onMoveRight: { panelState.movePageRight($0, visibleIDs: currentVisibleIDs) }
                     )
                 }
                 if let error = panelState.configError {
@@ -379,14 +418,63 @@ private struct PanelView: View {
                 if let error = taskMonitor.registryError {
                     Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange)
                 }
-                if let entry = selectedTask {
-                    TaskPage(entry: entry).id(entry.id).frame(height: 470)
+                if let categoryID = activeCategoryID {
+                    TaskCategoryPage(
+                        categoryID: categoryID,
+                        title: panelState.categoryTitle(for: categoryID),
+                        entries: activeCategoryEntries,
+                        expandedGenerations: panelState.expandedGenerations,
+                        categoryOptions: panelState.allCategoryOptions,
+                        onToggleExpand: { panelState.toggleExpanded($0) },
+                        onCollapseAll: {
+                            for entry in activeCategoryEntries {
+                                panelState.expandedGenerations.remove(entry.task.generation)
+                            }
+                        },
+                        onReorder: { taskID, targetIndex, persistNow in
+                            panelState.reorderTask(
+                                taskID,
+                                in: categoryID,
+                                toIndex: targetIndex,
+                                orderedIDs: activeCategoryEntries.map(\.id),
+                                persistNow: persistNow
+                            )
+                        },
+                        onRestoreOrder: { savedOrder in
+                            panelState.restoreTaskOrder(savedOrder, for: categoryID)
+                        },
+                        onCommitOrder: {
+                            panelState.commitTaskOrder(for: categoryID)
+                        },
+                        onMoveToTop: { taskID in
+                            panelState.moveTaskToTop(taskID, in: categoryID, orderedIDs: activeCategoryEntries.map(\.id))
+                        },
+                        onMoveUp: { taskID in
+                            panelState.moveTaskUp(taskID, in: categoryID, orderedIDs: activeCategoryEntries.map(\.id))
+                        },
+                        onMoveDown: { taskID in
+                            panelState.moveTaskDown(taskID, in: categoryID, orderedIDs: activeCategoryEntries.map(\.id))
+                        },
+                        onChangeCategory: { entry, targetCategoryID in
+                            taskMonitor.setTag(entry.id, generation: entry.task.generation, tag: targetCategoryID)
+                            panelState.syncState(entries: taskMonitor.entries)
+                        },
+                        onRemove: { entry in
+                            taskMonitor.remove(entry.id, generation: entry.task.generation)
+                        },
+                        onOpenConfig: {
+                            panelState.openConfigFile()
+                        }
+                    )
+                    .id(categoryID)
+                    .frame(height: 470)
                 } else {
                     gpuPage
                 }
             }
             HStack(spacing: 10) {
                 Button {
+                    panelState.reloadConfig(entries: taskMonitor.entries)
                     monitor.refresh()
                     taskMonitor.refresh(force: true)
                 } label: {
@@ -397,18 +485,6 @@ private struct PanelView: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("r", modifiers: .command)
                 Spacer()
-                if !panelState.showingHistory, let entry = selectedTask {
-                    Button {
-                        taskMonitor.remove(entry.id, generation: entry.task.generation)
-                    } label: {
-                        Label("移出看板", systemImage: "xmark.circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("停止监控并保留到任务历史，归档、日志和结果文件继续保留")
-                }
                 Button {
                     if !panelState.showingHistory {
                         taskMonitor.reloadHistory()
@@ -458,11 +534,12 @@ private struct PanelView: View {
             if !inPinnedWindow, hostingWindowRef.window?.isVisible != false {
                 NSApp.activate(ignoringOtherApps: true)
             }
+            panelState.reloadConfig(entries: taskMonitor.entries)
             taskMonitor.refresh(newTasksOnly: true)
-            panelState.syncTasks(taskMonitor.entries.map(\.id))
+            panelState.syncState(entries: taskMonitor.entries)
         }
-        .onChange(of: taskMonitor.entries.map(\.id)) { ids in
-            panelState.syncTasks(ids)
+        .onChange(of: entriesSyncSignature) { _ in
+            panelState.syncState(entries: taskMonitor.entries)
         }
     }
 
@@ -477,8 +554,7 @@ private struct PanelView: View {
                         .foregroundStyle(.secondary)
                 }
                 Button {
-                    BoardConfigStore.ensureConfigFileExists()
-                    NSWorkspace.shared.open(BoardConfigStore.fileURL)
+                    panelState.openConfigFile()
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11))
@@ -487,7 +563,7 @@ private struct PanelView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("打开 config.json 配置 GPU SSH 主机")
+                .help("打开 config.json 配置分类页与 GPU 主机")
             }
             if monitor.servers.isEmpty {
                 VStack(spacing: 10) {
@@ -503,8 +579,7 @@ private struct PanelView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 12)
                     Button("打开配置文件") {
-                        BoardConfigStore.ensureConfigFileExists()
-                        NSWorkspace.shared.open(BoardConfigStore.fileURL)
+                        panelState.openConfigFile()
                     }
                     .controlSize(.small)
                     Spacer()
@@ -527,11 +602,11 @@ private struct PanelView: View {
 // MARK: - 菜单栏应用
 
 @main
-enum GPULightMain {
+enum TaskBoardMain {
     @MainActor
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
-        if let verb = arguments.first, ["watch", "list", "unwatch", "--help", "-h"].contains(verb) {
+        if let verb = arguments.first, ["watch", "tag", "list", "unwatch", "--help", "-h"].contains(verb) {
             do {
                 try TaskWatchCLI.run(arguments)
             } catch {
@@ -539,12 +614,12 @@ enum GPULightMain {
                 exit(1)
             }
         } else {
-            GPULightApp.main()
+            TaskBoardApp.main()
         }
     }
 }
 
-struct GPULightApp: App {
+struct TaskBoardApp: App {
     @StateObject private var monitor = Monitor()
     @StateObject private var taskMonitor = TaskMonitor()
     @StateObject private var panelState = PanelState()

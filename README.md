@@ -7,7 +7,7 @@
 ## 核心功能
 
 - **多台 GPU 服务器监控**：通过 `~/.ssh/config` 别名免密查询 `nvidia-smi`，菜单栏直接显示 `空闲数 / 总卡数`，面板逐卡展示型号、利用率、显存与占用者，每 60 秒自动刷新（`⌘R` 手动强制刷新）。
-- **长任务进度看板**：通过内置命令行工具登记文件状态源、Slurm 作业或自定义只读探测命令，与 GPU 页统一以顶部页签展示；前 3 个页签支持右键调整顺序（置顶 / 左移 / 右移），溢出页签可在「更多」中快速置顶。
+- **长任务分类看板**：通过内置命令行工具登记文件状态源、Slurm 作业或自定义只读探测命令，支持 `--tag` 显式分类与规则自动归类（默认内置「课题组」「超算」与「其他」兜底页，且可在 `config.json` 中自由扩展新分类页）；`GPU` 常驻，分类页按需出现，页内采用可原地展开/收起的垂直卡片列表，支持按住把手上下拖拽排序与右键切换分类。
 - **桌面固定浮窗**：支持点击底部图钉按钮转为桌面置顶浮窗，切换应用不消失，后台刷新与浮窗点击均不抢占其他应用的打字焦点且进度条保持常亮彩色；再次点击恢复菜单栏弹窗。
 - **任务历史与导出**：自动记录每次登记任务的起止时间、最终状态、阶段进度与结果路径，支持面板内查看、打开日志目录与导出 Markdown。
 
@@ -26,45 +26,68 @@ open '/Applications/任务看板.app'
 > 也可在「系统设置 → 隐私与安全性」底部点击「仍要打开」。如需开机自启，可在「系统设置 → 通用 → 登录项」中添加 `任务看板.app`。
 > 系统要求：macOS 13.0+（当前预编译包为 Apple Silicon `arm64`，Intel Mac 可按下方步骤从源码构建）。
 
-## 配置 GPU 服务器
+## 配置 GPU 服务器与任务分类页
 
-应用不写死任何主机名，直接读取 `~/Library/Application Support/GPULight/config.json`：
+应用不写死任何主机名，直接读取 `~/Library/Application Support/TaskBoard/config.json`：
 
-1. 打开任务看板，点击 GPU 页右上角设置图标（或空状态里的「打开配置文件」）。
-2. 在 `gpuHosts` 中填入 `~/.ssh/config` 里已配置免密登录的主机别名与显示名称：
+1. 打开任务看板，点击 GPU 页或分类页右上角设置图标（或空状态里的「打开配置文件」）。
+2. 在 `gpuHosts` 中填入 `~/.ssh/config` 里已配置免密登录的主机别名与显示名称；可在 `categories` 中自定义任务分类页（默认内置 `lab` 课题组与 `hpc` 超算，未命中任务归入「其他」）：
 
 ```json
 {
+  "categories": [
+    {
+      "id": "lab",
+      "title": "课题组",
+      "tags": ["lab", "课题组"],
+      "matchHostKeywords": ["lab-gpu", "4090"],
+      "matchTextKeywords": []
+    },
+    {
+      "id": "hpc",
+      "title": "超算",
+      "tags": ["hpc", "超算", "slurm"],
+      "matchSourceTypes": ["slurm"],
+      "matchHostKeywords": ["hpc"],
+      "matchTextKeywords": []
+    }
+  ],
   "gpuHosts": [
     { "alias": "my-gpu-server", "label": "实验室 A" },
     { "alias": "gpu-4090", "label": "4090 节点" }
   ],
-  "pageOrder": ["gpu"]
+  "pageOrder": ["gpu", "lab", "hpc", "other"],
+  "taskOrder": {}
 }
 ```
 
+- **保留 ID**：`gpu` 与 `other` 为内置保留 ID，自定义分类请使用其他唯一 ID（大小写不敏感去重）。
+- **分类优先级**：先按显式 `--tag` 匹配（先全部分类精确匹配 `id`，再匹配 `title`，再匹配 `tags`；未命中的未知标签回退到「其他」）；未指定 `--tag` 时依次按 `matchSourceTypes` → `matchHostKeywords`（仅匹配 Slurm 主机与命令参数，不匹配本地文件路径）→ `matchTextKeywords`（匹配任务名与来源标签）自动归类，均未命中则归入「其他」。
+- **配置保护**：若 `config.json` 处于半编辑或格式损坏状态，应用会保留原文件并在面板内提示错误，不会自动覆写。
+
 3. 保存后点击面板左下角「立即刷新」（或 `⌘R`）立即生效。如果不监控 GPU，留空 `gpuHosts` 也可单独使用长任务看板。
 
-> SSH 调试日志位于 `~/Library/Application Support/GPULight/ssh_debug.log`。
+> SSH 调试日志位于 `~/Library/Application Support/TaskBoard/ssh_debug.log`。
 
 ## 命令行登记任务
 
 应用包内同一个可执行文件支持命令行登记与管理任务：
 
 ```zsh
-board='/Applications/任务看板.app/Contents/MacOS/GPULight'
+board='/Applications/任务看板.app/Contents/MacOS/TaskBoard'
 
 # 1. 监控本地 JSON 状态文件（最小内容：{"state":"running"}）
 "$board" watch file /path/to/status.json --name '本地训练'
 
-# 2. 监控 Slurm 作业（复用 ~/.ssh/config 别名）
-"$board" watch slurm 12345 --host my-cluster --name '超算作业'
+# 2. 监控 Slurm 作业（复用 ~/.ssh/config 别名，自动归入「超算」或显式加 --tag hpc）
+"$board" watch slurm 12345 --host my-cluster --name '超算作业' --tag hpc
 
-# 3. 监控自定义只读命令（标准输出返回 JSON）
-"$board" watch command --name '自定义任务' -- /path/to/check-status
+# 3. 监控自定义只读命令（如课题组服务器脚本，显式加 --tag lab）
+"$board" watch command --name '课题组训练' --tag lab -- /path/to/check-status
 
-# 查看与移出
+# 查看、改分类与移出
 "$board" list
+"$board" tag '<任务 ID>' lab
 "$board" unwatch '<任务 ID>'
 "$board" --help
 ```
@@ -87,7 +110,6 @@ open '/Applications/任务看板.app'
 ```
 
 - 脚本默认使用无个人信息的本地签名（`SIGN_MODE=adhoc`）构建到 `/Applications/任务看板.app`；可通过 `APP_DIR=/path/to/任务看板.app ./build_app.sh` 指定输出路径。
-- **命名说明**：为保持既有配置与 CLI 路径兼容，内部 Swift 模块、可执行文件名（`GPULight`）及配置目录（`~/Library/Application Support/GPULight/`）沿用早期开发代号 `GPULight`。
 
 ## 卸载
 
@@ -96,5 +118,5 @@ open '/Applications/任务看板.app'
 
 ```zsh
 rm -rf '/Applications/任务看板.app'
-rm -rf ~/Library/Application\ Support/GPULight
+rm -rf ~/Library/Application\ Support/TaskBoard
 ```

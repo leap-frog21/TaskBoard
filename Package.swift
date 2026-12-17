@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "GPULight",
+    name: "TaskBoard",
     platforms: [.macOS(.v13)],
-    targets: [.executableTarget(name: "GPULight", path: "Sources/GPULight")]
+    targets: [.executableTarget(name: "TaskBoard", path: "Sources/TaskBoard")]
 )
