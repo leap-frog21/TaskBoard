@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TaskBoardCore
 
 struct BoardTabItem: Identifiable, Equatable {
     let id: String
@@ -403,6 +404,13 @@ struct TaskCategoryPage: View {
     let onChangeCategory: (WatchedTaskState, String) -> Void
     let onRemove: (WatchedTaskState) -> Void
     let onOpenConfig: () -> Void
+    let inPinnedWindow: Bool
+    let refreshingGenerations: Set<UUID>
+    let recentlyArchivedCount: Int
+    let recentlyArchivedTitle: String?
+    let onArchiveCompleted: () -> Void
+    let onUndoArchive: () -> Void
+    let onRefreshTask: (WatchedTask) -> Void
 
     @State private var cardHeights: [String: CGFloat] = [:]
     @State private var draggingTaskID: String?
@@ -420,10 +428,11 @@ struct TaskCategoryPage: View {
         var running = 0
         var waiting = 0
         var failed = 0
+        var probeError = 0
         var completed = 0
         for entry in entries {
             if entry.error != nil {
-                failed += 1
+                probeError += 1
                 continue
             }
             switch entry.sample?.status.state ?? .unknown {
@@ -437,7 +446,8 @@ struct TaskCategoryPage: View {
         var parts: [String] = []
         if running > 0 { parts.append("\(running) 运行") }
         if waiting > 0 { parts.append("\(waiting) 等待") }
-        if failed > 0 { parts.append("\(failed) 异常") }
+        if failed > 0 { parts.append("\(failed) 失败") }
+        if probeError > 0 { parts.append("\(probeError) 异常") }
         if completed > 0 { parts.append("\(completed) 完成") }
         return parts.joined(separator: " · ")
     }
@@ -460,6 +470,18 @@ struct TaskCategoryPage: View {
                         .lineLimit(1)
                 }
                 Spacer()
+                if entries.contains(where: { $0.error == nil && $0.sample?.status.state == .completed }) {
+                    Button(action: onArchiveCompleted) {
+                        Image(systemName: "archivebox.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("归档已完成")
+                    .help("一键归档本页已完成任务")
+                }
                 if hasExpandedCard {
                     Button {
                         withAnimation(.easeInOut(duration: 0.16)) {
@@ -495,6 +517,8 @@ struct TaskCategoryPage: View {
                         let effectiveOffset = isDragging ? (rawDragDeltaY - dragAnchorShift) : 0
                         TaskCardView(
                             entry: entry,
+                            isRefreshing: refreshingGenerations.contains(entry.task.generation),
+                            onRefresh: { onRefreshTask(entry.task) },
                             categoryID: categoryID,
                             categoryTitle: title,
                             categoryOptions: categoryOptions,
@@ -519,13 +543,13 @@ struct TaskCategoryPage: View {
                             },
                             onDragEnd: { finalDelta in
                                 handleDragDelta(finalDelta, for: entry.id)
+                                if let preDragOrder, entries.map(\.id) != preDragOrder { onCommitOrder() }
                                 withAnimation(.easeInOut(duration: 0.14)) {
                                     draggingTaskID = nil
                                     preDragOrder = nil
                                     rawDragDeltaY = 0
                                     dragAnchorShift = 0
                                 }
-                                onCommitOrder()
                             },
                             onDragCancel: {
                                 if let saved = preDragOrder {
@@ -561,8 +585,12 @@ struct TaskCategoryPage: View {
                 .padding(.vertical, 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxHeight: inPinnedWindow ? .infinity : nil)
             .onPreferenceChange(CardHeightPreferenceKey.self) { heights in
                 cardHeights = heights
+            }
+            if recentlyArchivedCount > 0 {
+                ArchiveUndoBar(count: recentlyArchivedCount, title: recentlyArchivedTitle, undo: onUndoArchive)
             }
         }
     }
@@ -617,6 +645,8 @@ struct TaskCategoryPage: View {
 
 private struct TaskCardView: View {
     let entry: WatchedTaskState
+    let isRefreshing: Bool
+    let onRefresh: () -> Void
     let categoryID: String
     let categoryTitle: String
     let categoryOptions: [(id: String, title: String)]
@@ -636,25 +666,20 @@ private struct TaskCardView: View {
     let onChangeCategory: (String) -> Void
     let onRemove: () -> Void
 
-    @State private var copiedLink: String?
-
-    private var effectiveState: TaskState {
-        if entry.error != nil && entry.sample == nil {
-            return .failed
-        }
-        return entry.sample?.status.state ?? .unknown
+    private var stateColor: Color {
+        entry.error == nil ? (entry.sample?.status.state ?? .unknown).tintColor : .orange
     }
 
-    private var stateColor: Color {
-        if entry.error != nil {
-            return .orange
-        }
-        return TaskProgressRow.color(for: effectiveState)
+    private var headerHelp: String {
+        var lines = [entry.task.name]
+        for case let text? in [entry.error, entry.sample?.status.detail, compactDetailText]
+            where !lines.contains(text) { lines.append(text) }
+        return lines.joined(separator: "\n")
     }
 
     private var stateBadgeText: String {
         if entry.error != nil {
-            return "异常"
+            return "采样异常"
         }
         guard let status = entry.sample?.status else {
             return "采样中"
@@ -734,6 +759,9 @@ private struct TaskCardView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         HStack(spacing: 4) {
+                            if isRefreshing {
+                                ProgressView().controlSize(.mini).scaleEffect(0.6)
+                            }
                             Text(stateBadgeText)
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(stateColor)
@@ -775,7 +803,7 @@ private struct TaskCardView: View {
                 .contentShape(Rectangle())
                 .overlay(
                     CardHeaderClickOverlay(
-                        tooltip: "\(entry.task.name) · 单击\(isExpanded ? "收起" : "展开")，右键调整顺序或分类",
+                        tooltip: headerHelp,
                         isExpanded: isExpanded,
                         canMoveUp: canMoveUp,
                         canMoveDown: canMoveDown,
@@ -789,6 +817,9 @@ private struct TaskCardView: View {
                         onRemove: onRemove
                     )
                 )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(headerHelp) · \(stateBadgeText)")
+                .accessibilityAction(named: isExpanded ? "收起详情" : "展开详情") { onToggleExpand() }
             }
 
             if isExpanded {
@@ -830,7 +861,7 @@ private struct TaskCardView: View {
                         }
 
                         if let links = status.links, !links.isEmpty {
-                            resultLinks(links)
+                            TaskLinksDisclosureView(links: links)
                         }
                     }
 
@@ -875,6 +906,36 @@ private struct TaskCardView: View {
 
                         Spacer()
 
+                        Button(action: onRefresh) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5))
+                                .frame(width: 22, height: 20)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(isRefreshing ? .quaternary : .secondary)
+                        .disabled(isRefreshing)
+                        .help("立即刷新此任务")
+
+                        Menu {
+                            ForEach(categoryOptions, id: \.id) { option in
+                                Button { onChangeCategory(option.id) } label: {
+                                    if option.id == categoryID { Label(option.title, systemImage: "checkmark") }
+                                    else { Text(option.title) }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "tag")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22, height: 20)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("切换分类")
                         Button {
                             onRemove()
                         } label: {
@@ -905,38 +966,6 @@ private struct TaskCardView: View {
         .shadow(color: isDragging ? Color.black.opacity(0.18) : .clear, radius: 6, y: 3)
     }
 
-    private func resultLinks(_ links: [TaskLink]) -> some View {
-        DisclosureGroup("日志与结果路径") {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(links.enumerated()), id: \.offset) { _, link in
-                    Button {
-                        if link.path.hasPrefix("/"), FileManager.default.fileExists(atPath: link.path) {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: link.path)])
-                        } else {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(link.path, forType: .string)
-                            copiedLink = link.path
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(copiedLink == link.path ? "已复制 · \(link.title)" : link.title)
-                                .font(.system(size: 10.5, weight: .medium))
-                            Text(link.path)
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(link.path)
-                }
-            }
-            .padding(.top, 4)
-        }
-        .font(.system(size: 10.5))
-    }
 }
 
 private struct TaskProgressRow: View {
@@ -974,17 +1003,23 @@ private struct TaskProgressRow: View {
         }
     }
 
-    private var color: Color {
-        Self.color(for: row.state)
-    }
+    private var color: Color { row.state.tintColor }
+}
 
-    static func color(for state: TaskState) -> Color {
-        switch state {
-        case .waiting: .orange
-        case .running: .blue
-        case .completed: .green
-        case .failed: .red
-        case .unknown: .gray
+struct ArchiveUndoBar: View {
+    let count: Int
+    let title: String?
+    let undo: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(count == 1 && title != nil ? "已归档「\(title ?? "")」" : "已归档 \(count) 项")
+                .lineLimit(1)
+            Spacer()
+            Button("撤销", action: undo).buttonStyle(.link)
         }
+        .font(.caption)
+        .padding(6)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
     }
 }

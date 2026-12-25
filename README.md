@@ -6,10 +6,10 @@
 
 ## 核心功能
 
-- **多台 GPU 服务器监控**：通过 `~/.ssh/config` 别名免密查询 `nvidia-smi`，菜单栏直接显示 `空闲数 / 总卡数`，面板逐卡展示型号、利用率、显存与占用者，每 60 秒自动刷新（`⌘R` 手动强制刷新）。
-- **长任务分类看板**：通过内置命令行工具登记文件状态源、Slurm 作业或自定义只读探测命令，支持 `--tag` 显式分类与规则自动归类（默认内置「课题组」「超算」与「其他」兜底页，且可在 `config.json` 中自由扩展新分类页）；`GPU` 常驻，分类页按需出现，页内采用可原地展开/收起的垂直卡片列表，支持按住把手上下拖拽排序与右键切换分类。
-- **桌面固定浮窗**：支持点击底部图钉按钮转为桌面置顶浮窗，切换应用不消失，后台刷新与浮窗点击均不抢占其他应用的打字焦点且进度条保持常亮彩色；再次点击恢复菜单栏弹窗。
-- **任务历史与导出**：自动记录每次登记任务的起止时间、最终状态、阶段进度与结果路径，支持面板内查看、打开日志目录与导出 Markdown。
+- **多台 GPU 服务器监控**：通过 `~/.ssh/config` 别名免密查询 `nvidia-smi`，菜单栏直接显示 `空闲数 / 总卡数`（若有失败任务自动附 `· N!` 提醒），面板逐卡展示型号、利用率、显存与占用者；支持瞬断保留缓存并自动重试、休眠唤醒刷新，以及在 `config.json` 中自定义刷新间隔、空闲阈值与账号别名。
+- **长任务分类看板**：通过内置命令行工具登记文件状态源、Slurm 作业（支持 `12345_0` 作业数组）或自定义只读探测命令，支持 `--tag` 显式分类与规则自动归类；页内支持原地展开/收起卡片、拖拽排序、单卡刷新、快捷切分类、一键归档已完成任务与 6 秒内撤销。
+- **桌面固定浮窗与系统通知**：点击底部图钉按钮转为桌面置顶浮窗，支持自由拖拽缩放并记忆窗口位置与固定态，后台刷新与浮窗点击不抢占其他应用打字焦点；底部铃铛开关支持任务完成/失败与 GPU 空闲系统通知。
+- **任务历史与导出**：自动记录每次登记任务的起止时间、分类、最终状态、阶段进度与结果路径，支持搜索、按状态筛选、一键重新监控、打开日志目录与导出 Markdown。
 
 ## 下载与安装
 
@@ -40,7 +40,7 @@ open '/Applications/任务看板.app'
       "id": "lab",
       "title": "课题组",
       "tags": ["lab", "课题组"],
-      "matchHostKeywords": ["lab-gpu", "4090"],
+      "matchHostKeywords": ["my-gpu-server", "gpu-4090"],
       "matchTextKeywords": []
     },
     {
@@ -63,11 +63,12 @@ open '/Applications/任务看板.app'
 
 - **保留 ID**：`gpu` 与 `other` 为内置保留 ID，自定义分类请使用其他唯一 ID（大小写不敏感去重）。
 - **分类优先级**：先按显式 `--tag` 匹配（先全部分类精确匹配 `id`，再匹配 `title`，再匹配 `tags`；未命中的未知标签回退到「其他」）；未指定 `--tag` 时依次按 `matchSourceTypes` → `matchHostKeywords`（仅匹配 Slurm 主机与命令参数，不匹配本地文件路径）→ `matchTextKeywords`（匹配任务名与来源标签）自动归类，均未命中则归入「其他」。
+- **扩展配置项（可选，省略即用默认值）**：`refreshIntervalSeconds`（轮询秒数，默认 `60`，范围 `15–3600`）、`gpuIdleMaxUtil`（空闲利用率阈值，默认 `10`）、`gpuIdleMaxMemPercent`（空闲显存占比阈值，默认 `15`）、`ownerAliases`（按主机别名将 Unix 账号映射为姓名）、`notifications`（`enabled` / `taskCompleted` / `taskFailed` / `gpuAvailable`）、`verboseDebugLog`（默认 `false`，仅记录错误与状态切换并自动按 512 KB 轮转）。
 - **配置保护**：若 `config.json` 处于半编辑或格式损坏状态，应用会保留原文件并在面板内提示错误，不会自动覆写。
 
 3. 保存后点击面板左下角「立即刷新」（或 `⌘R`）立即生效。如果不监控 GPU，留空 `gpuHosts` 也可单独使用长任务看板。
 
-> SSH 调试日志位于 `~/Library/Application Support/TaskBoard/ssh_debug.log`。
+> SSH 与探测错误日志位于 `~/Library/Application Support/TaskBoard/ssh_debug.log`（自动轮转，默认上限 512 KB）。
 
 ## 命令行登记任务
 
@@ -87,8 +88,10 @@ board='/Applications/任务看板.app/Contents/MacOS/TaskBoard'
 
 # 查看、改分类与移出
 "$board" list
+"$board" list --json
 "$board" tag '<任务 ID>' lab
 "$board" unwatch '<任务 ID>'
+"$board" unwatch --completed
 "$board" --help
 ```
 
@@ -104,12 +107,13 @@ board='/Applications/任务看板.app/Contents/MacOS/TaskBoard'
 在安装了 Xcode Command Line Tools（Swift 5.9+）的 macOS 上运行：
 
 ```zsh
+swift test
 chmod +x build_app.sh
 ./build_app.sh
 open '/Applications/任务看板.app'
 ```
 
-- 脚本默认使用无个人信息的本地签名（`SIGN_MODE=adhoc`）构建到 `/Applications/任务看板.app`；可通过 `APP_DIR=/path/to/任务看板.app ./build_app.sh` 指定输出路径。
+- 脚本默认保留 `.build` 以支持增量编译（传入 `CLEAN_BUILD=1` 可清理重编），先在临时目录完成签名校验再原子替换 `/Applications/任务看板.app`；默认使用无个人信息的本地签名（`SIGN_MODE=adhoc`），可通过 `APP_DIR=/path/to/任务看板.app ./build_app.sh` 指定输出路径。
 
 ## 卸载
 

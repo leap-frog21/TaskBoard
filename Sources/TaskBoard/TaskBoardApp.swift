@@ -1,253 +1,7 @@
+import Combine
+import AppKit
 import SwiftUI
-
-// MARK: - 数据模型
-
-struct GPUInfo: Identifiable {
-    let index: Int
-    let name: String
-    let util: Int
-    let memUsed: Int
-    let memTotal: Int
-    var id: Int { index }
-    let hasComputeProcess: Bool?
-    let ownerLabels: [String]
-    var isFree: Bool { hasComputeProcess == false && util < 10 && memUsed * 100 < memTotal * 15 }
-    var isUnknown: Bool { hasComputeProcess == nil }
-    var statusLabel: String {
-        if isUnknown { return "未知" }
-        if isFree { return "空闲" }
-        return ownerLabels.isEmpty ? "忙" : "忙 · " + ownerLabels.joined(separator: "、")
-    }
-    var statusColor: Color { isUnknown ? .gray : (isFree ? .green : .red) }
-    var shortName: String {
-        name.replacingOccurrences(of: "NVIDIA GeForce RTX ", with: "")
-            .replacingOccurrences(of: "NVIDIA GeForce GTX ", with: "")
-            .replacingOccurrences(of: "NVIDIA GeForce ", with: "")
-            .replacingOccurrences(of: "NVIDIA ", with: "")
-    }
-    static func mem(_ mb: Int) -> String {
-        mb >= 1024 ? String(format: "%.1f GB", Double(mb) / 1024) : "\(mb) MB"
-    }
-}
-
-struct ServerStatus: Identifiable {
-    let alias: String
-    let label: String
-    var gpus: [GPUInfo] = []
-    var error: String?
-    var id: String { alias }
-    var freeCount: Int { gpus.filter(\.isFree).count }
-}
-
-// MARK: - 监控核心
-
-final class Monitor: ObservableObject {
-    @Published var servers: [ServerStatus]
-    @Published var lastUpdate: Date?
-
-    private var hosts: [GPUHostConfig] = []
-    private let query = """
-        export LC_ALL=C
-        nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits || exit
-        printf '%s\\n' TASKBOARD_PROCESSES
-        apps=$(nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv,noheader,nounits) || exit
-        printf '%s\\n' "$apps"
-        printf '%s\\n' TASKBOARD_OWNERS
-        uid=$(id -u) || exit
-        printf '%s\\n' "$apps" | while IFS=, read -r uuid pid; do
-            set -- $pid
-            case "${1:-}" in ''|*[!0-9]*) continue ;; esac
-            pid=$1
-            owner=$(ps -o euid= -p "$pid") || continue
-            set -- $owner
-            case "${1:-}" in ''|*[!0-9]*) continue ;; esac
-            if [ "$1" = "$uid" ]; then
-                printf '%s,%s\\n' "$uuid" SELF
-            else
-                account=$(ps -o euser:128= -p "$pid") || continue
-                set -- $account
-                case "${1:-}" in ''|*[!a-zA-Z0-9_.-]*) continue ;; esac
-                printf '%s,user:%s\\n' "$uuid" "$1"
-            fi
-        done
-        printf '%s\\n' TASKBOARD_END
-        """
-    // 按服务器别名配置 Unix 账号对应的姓名缩写。
-    private static let ownerAliases: [String: [String: String]] = [:]
-    private var refreshing: Set<String> = []
-    private var timer: Timer?
-
-    init() {
-        let rawHosts = (try? BoardConfigStore.loadStrict().gpuHosts) ?? []
-        hosts = Self.deduplicatedHosts(rawHosts)
-        servers = hosts.map { ServerStatus(alias: $0.alias, label: $0.label) }
-        refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-            DispatchQueue.main.async { self.refresh() }
-        }
-    }
-
-    private static func deduplicatedHosts(_ raw: [GPUHostConfig]) -> [GPUHostConfig] {
-        var seen: Set<String> = []
-        var result: [GPUHostConfig] = []
-        for host in raw {
-            let alias = host.alias.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !alias.isEmpty, seen.insert(alias).inserted else { continue }
-            result.append(GPUHostConfig(alias: alias, label: host.label))
-        }
-        return result
-    }
-
-    var totalFree: Int { servers.reduce(0) { $0 + $1.freeCount } }
-    var totalCount: Int { servers.reduce(0) { $0 + $1.gpus.count } }
-    var anyError: Bool { servers.contains { $0.error != nil || $0.gpus.contains(where: \.isUnknown) } }
-
-    func syncHostsFromConfig() {
-        guard let loaded = try? BoardConfigStore.loadStrict() else { return }
-        let configured = Self.deduplicatedHosts(loaded.gpuHosts)
-        guard configured != hosts else { return }
-        hosts = configured
-        let existing = Dictionary(servers.map { ($0.alias, $0) }, uniquingKeysWith: { first, _ in first })
-        servers = configured.map { host in
-            if let prev = existing[host.alias], prev.label == host.label {
-                return prev
-            }
-            return ServerStatus(alias: host.alias, label: host.label)
-        }
-    }
-
-    func refresh() {
-        syncHostsFromConfig()
-        guard !servers.isEmpty else { return }
-        for idx in servers.indices {
-            let alias = servers[idx].alias
-            guard refreshing.insert(alias).inserted else { continue }
-            let label = servers[idx].label
-            DispatchQueue.global(qos: .utility).async {
-                let (out, err, code) = Self.runSSH(alias, self.query)
-                let status = Self.parse(alias: alias, label: label, output: out, stderr: err, code: code)
-                DispatchQueue.main.async {
-                    self.refreshing.remove(alias)
-                    if let i = self.servers.firstIndex(where: { $0.alias == alias }) {
-                        self.servers[i] = status
-                        self.lastUpdate = Date()
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: SSH 与解析
-
-    private final class PipeOutput: @unchecked Sendable {
-        // The reader publishes once, before leaving the dispatch group.
-        var data = Data()
-    }
-
-    private static func runSSH(_ alias: String, _ command: String) -> (String, String, Int32) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        p.arguments = ["-n", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                       "-o", "ControlMaster=no", "-o", "ControlPath=none", alias, command]
-        p.currentDirectoryURL = URL(fileURLWithPath: "/")
-        let out = Pipe(), err = Pipe(), stdin = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        p.standardInput = stdin
-        do {
-            try p.run()
-        } catch {
-            log(alias, "spawn失败: \(error.localizedDescription)")
-            return ("", "spawn失败", -1)
-        }
-        let timeout = DispatchWorkItem {
-            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
-        let stderr = DispatchGroup()
-        let stderrBuffer = PipeOutput()
-        stderr.enter()
-        DispatchQueue.global(qos: .utility).async {
-            stderrBuffer.data = err.fileHandleForReading.readDataToEndOfFile()
-            stderr.leave()
-        }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        timeout.cancel()
-        stderr.wait()
-        let e = String(data: stderrBuffer.data, encoding: .utf8) ?? ""
-        let outStr = String(data: data, encoding: .utf8) ?? ""
-        log(alias, "exit=\(p.terminationStatus) stdout=\(data.count)B stderr=\(e.prefix(200))")
-        return (outStr, e, p.terminationStatus)
-    }
-
-    private static func log(_ host: String, _ msg: String) {
-        let line = "\(Date()) [\(host)] \(msg)\n"
-        let url = BoardConfigStore.debugLogURL
-        try? FileManager.default.createDirectory(at: BoardConfigStore.directory, withIntermediateDirectories: true)
-        if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
-        } else {
-            try? line.write(to: url, atomically: true, encoding: .utf8)
-        }
-    }
-
-    private static func parse(alias: String, label: String, output: String, stderr: String, code: Int32) -> ServerStatus {
-        var status = ServerStatus(alias: alias, label: label)
-        let lines = output.split(whereSeparator: \.isNewline).map(String.init)
-        let metrics = lines.prefix { $0 != "TASKBOARD_PROCESSES" }
-        func fields(_ line: String) -> [String] {
-            line.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        }
-        let gpuIDs = Set(metrics.compactMap { line -> String? in
-            let parts = fields(line)
-            return parts.count == 6 ? parts[1] : nil
-        })
-        var occupied: Set<String>?
-        var ownerLabels: [String: Set<String>] = [:]
-        if code == 0, lines.last == "TASKBOARD_END",
-           let start = lines.firstIndex(of: "TASKBOARD_PROCESSES"),
-           let owners = lines.firstIndex(of: "TASKBOARD_OWNERS"), start < owners {
-            let rows = lines[(start + 1)..<owners].map(fields)
-            if rows.allSatisfy({ $0.count == 2 && gpuIDs.contains($0[0]) && (Int($0[1]) ?? 0) > 0 }) {
-                occupied = Set(rows.map { $0[0] })
-                for line in lines[(owners + 1)..<(lines.count - 1)] {
-                    let parts = fields(line)
-                    guard parts.count == 2, occupied?.contains(parts[0]) == true else { continue }
-                    let owner = parts[1]
-                    if owner == "SELF" {
-                        ownerLabels[parts[0], default: []].insert("本账号")
-                    } else if owner.hasPrefix("user:") {
-                        let account = String(owner.dropFirst(5))
-                        let label = ownerAliases[alias]?[account] ?? String(account.prefix(8))
-                        ownerLabels[parts[0], default: []].insert(label)
-                    }
-                }
-            }
-        }
-        var gpus: [GPUInfo] = []
-        for line in metrics {
-            let parts = fields(line)
-            guard parts.count == 6, let idx = Int(parts[0]), parts[1].hasPrefix("GPU-"),
-                  let util = Int(parts[3]), (0...100).contains(util),
-                  let used = Int(parts[4]), let total = Int(parts[5]),
-                  total > 0, (0...total).contains(used) else { continue }
-            gpus.append(GPUInfo(index: idx, name: parts[2], util: util, memUsed: used, memTotal: total,
-                                hasComputeProcess: occupied?.contains(parts[1]),
-                                ownerLabels: (ownerLabels[parts[1]] ?? []).sorted()))
-        }
-        if gpus.isEmpty {
-            status.error = stderr.split(separator: "\n").first.map(String.init) ?? (code == 0 ? "无输出" : "exit \(code)")
-        } else {
-            status.gpus = gpus.sorted { $0.index < $1.index }
-        }
-        return status
-    }
-}
-
-// MARK: - 面板视图
+import TaskBoardCore
 
 private struct GPURow: View {
     let g: GPUInfo
@@ -268,9 +22,9 @@ private struct GPURow: View {
                     .foregroundStyle(g.statusColor)
             }
             HStack(spacing: 8) {
-                ProgressView(value: Double(g.util) / 100)
+                ProgressView(value: Double(g.util ?? 0) / 100)
                     .progressViewStyle(AlwaysColoredProgressViewStyle(color: g.statusColor))
-                Text("\(g.util)%")
+                Text(g.util.map { "\($0)%" } ?? "—")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .frame(width: 32, alignment: .trailing)
@@ -285,26 +39,33 @@ private struct GPURow: View {
 
 private struct ServerCard: View {
     let s: ServerStatus
+    private var color: Color {
+        if s.isStale { return .orange }
+        if s.hasUnknownGPU || s.gpus.isEmpty { return .gray }
+        return s.freeCount > 0 ? .green : .red
+    }
+    private var badge: String {
+        if s.isStale { return "缓存 · \(s.freeCount)/\(s.gpus.count)" }
+        if s.hasUnknownGPU { return "状态未知" }
+        return "\(s.freeCount)/\(s.gpus.count) 空闲"
+    }
 
     var body: some View {
         VStack(spacing: 6) {
             HStack {
-                Text(s.label).font(.system(size: 12, weight: .bold))
+                Text(s.label).font(.system(size: 12, weight: .bold)).lineLimit(1)
                 Spacer()
-                if s.error == nil {
-                    Text(s.gpus.contains(where: \.isUnknown) ? "状态未知" : "\(s.freeCount)/\(s.gpus.count) 空闲")
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill((s.freeCount > 0 ? Color(red: 0.05, green: 0.55, blue: 0.25) : Color(red: 0.80, green: 0.05, blue: 0.10)).opacity(0.15)))
-                        .foregroundStyle(s.freeCount > 0 ? Color(red: 0.05, green: 0.55, blue: 0.25) : Color(red: 0.80, green: 0.05, blue: 0.10))
-                } else {
-                    Text("⚠️ \(s.error ?? "")").font(.system(size: 10)).foregroundStyle(.secondary)
-                }
+                if !s.gpus.isEmpty {
+                    Text(badge).font(.caption.bold()).foregroundStyle(color)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(color.opacity(0.15), in: Capsule())
+                } else if s.error == nil { ProgressView().controlSize(.mini) }
             }
-            if s.error == nil {
-                ForEach(s.gpus) { GPURow(g: $0) }
+            if let error = s.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(2).help(error)
             }
+            ForEach(s.gpus) { GPURow(g: $0) }
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
@@ -314,6 +75,7 @@ private struct ServerCard: View {
 private struct PinnedPopoverRedirectView: View {
     let onRedirect: (NSWindow?) -> Void
     @State private var hostingWindowRef = WeakWindowRef()
+    @State private var noticeMessage: String?
 
     var body: some View {
         Color.clear
@@ -341,6 +103,7 @@ private struct PanelView: View {
     let inPinnedWindow: Bool
     let onTogglePin: (NSRect?, NSWindow?) -> Void
     @State private var hostingWindowRef = WeakWindowRef()
+    @State private var noticeMessage: String?
 
     private var visiblePageIDs: [String] {
         panelState.visiblePageIDs(for: taskMonitor.entries)
@@ -363,15 +126,11 @@ private struct PanelView: View {
 
     private func aggregateStatusColor(for entries: [WatchedTaskState]) -> Color? {
         guard !entries.isEmpty else { return nil }
-        if entries.contains(where: { $0.error != nil || $0.sample?.status.state == .failed }) {
+        if entries.contains(where: { $0.sample?.status.state == .failed }) {
             return .red
         }
-        if entries.contains(where: { $0.sample?.status.state == .running }) {
-            return .blue
-        }
-        if entries.contains(where: { $0.sample?.status.state == .waiting }) {
-            return .orange
-        }
+        if entries.contains(where: { $0.error != nil || $0.sample?.status.state == .waiting }) { return .orange }
+        if entries.contains(where: { $0.sample?.status.state == .running }) { return .blue }
         if entries.allSatisfy({ $0.sample?.status.state == .completed }) {
             return .green
         }
@@ -398,10 +157,14 @@ private struct PanelView: View {
                 TaskHistoryView(
                     records: taskMonitor.history,
                     activeGenerations: Set(taskMonitor.entries.map(\.task.generation)),
-                    historyError: taskMonitor.historyError,
+                    categories: panelState.categories,
+                    inPinnedWindow: inPinnedWindow,
+                    rewatchMessage: taskMonitor.rewatchMessage,
+                    onRewatch: taskMonitor.rewatch,
+                    historyError: taskMonitor.historyError ?? taskMonitor.registryError,
                     onClose: { panelState.showingHistory = false }
                 )
-                .frame(height: 495)
+                .frame(height: inPinnedWindow ? nil : 495)
             } else {
                 if orderedPages.count > 1 {
                     TaskTabs(
@@ -413,10 +176,13 @@ private struct PanelView: View {
                     )
                 }
                 if let error = panelState.configError {
-                    Text(error).font(.system(size: 11)).foregroundStyle(.orange)
+                    Text(error).font(.system(size: 11)).foregroundStyle(.orange).lineLimit(2).help(error)
                 }
                 if let error = taskMonitor.registryError {
-                    Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange)
+                    Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange).lineLimit(2).help(error)
+                }
+                if let notice = noticeMessage {
+                    Text(notice).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2).help(notice)
                 }
                 if let categoryID = activeCategoryID {
                     TaskCategoryPage(
@@ -457,24 +223,36 @@ private struct PanelView: View {
                         },
                         onChangeCategory: { entry, targetCategoryID in
                             taskMonitor.setTag(entry.id, generation: entry.task.generation, tag: targetCategoryID)
-                            panelState.syncState(entries: taskMonitor.entries)
                         },
                         onRemove: { entry in
                             taskMonitor.remove(entry.id, generation: entry.task.generation)
                         },
-                        onOpenConfig: {
-                            panelState.openConfigFile()
-                        }
+                        onOpenConfig: panelState.openConfigFile,
+                        inPinnedWindow: inPinnedWindow,
+                        refreshingGenerations: taskMonitor.refreshingGenerations,
+                        recentlyArchivedCount: taskMonitor.recentlyArchived.count,
+                        recentlyArchivedTitle: taskMonitor.recentlyArchived.first?.name,
+                        onArchiveCompleted: {
+                            taskMonitor.archiveCompleted(ids: Set(activeCategoryEntries.filter {
+                                $0.error == nil && $0.sample?.status.state == .completed
+                            }.map(\.id)))
+                        },
+                        onUndoArchive: taskMonitor.undoArchive,
+                        onRefreshTask: taskMonitor.refreshSingle
                     )
                     .id(categoryID)
-                    .frame(height: 470)
+                    .frame(height: inPinnedWindow ? nil : 470)
                 } else {
                     gpuPage
+                    if !taskMonitor.recentlyArchived.isEmpty {
+                        ArchiveUndoBar(count: taskMonitor.recentlyArchived.count,
+                                       title: taskMonitor.recentlyArchived.first?.name, undo: taskMonitor.undoArchive)
+                    }
                 }
             }
             HStack(spacing: 10) {
                 Button {
-                    panelState.reloadConfig(entries: taskMonitor.entries)
+                    panelState.reloadConfig(entries: taskMonitor.entries, hasLoadedEntries: taskMonitor.hasLoadedInitialEntries)
                     monitor.refresh()
                     taskMonitor.refresh(force: true)
                 } label: {
@@ -485,6 +263,32 @@ private struct PanelView: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("r", modifiers: .command)
                 Spacer()
+                Button {
+                    if panelState.notificationsEnabled {
+                        panelState.setNotificationsEnabled(false)
+                        noticeMessage = nil
+                    } else {
+                        NotificationManager.shared.requestAuthorization { allowed in
+                            if allowed {
+                                panelState.setNotificationsEnabled(true)
+                                noticeMessage = nil
+                            } else {
+                                noticeMessage = "未获得通知权限，请在系统设置 → 通知中允许「任务看板」"
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                                    noticeMessage = nil
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: panelState.notificationsEnabled ? "bell.fill" : "bell.slash")
+                        .font(.system(size: 11))
+                        .foregroundStyle(panelState.notificationsEnabled ? Color.accentColor : Color.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(panelState.notificationsEnabled ? "关闭系统通知" : "开启任务完成/失败系统通知")
                 Button {
                     if !panelState.showingHistory {
                         taskMonitor.reloadHistory()
@@ -513,7 +317,10 @@ private struct PanelView: View {
                 .help(panelState.isPinned ? "取消固定，恢复菜单栏弹窗" : "固定窗口到桌面前端")
 
                 Button {
-                    NSApplication.shared.terminate(nil)
+                    panelState.flushPinnedWindow()
+                    BoardConfigStore.shared.ioQueue.async {
+                        DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
+                    }
                 } label: {
                     Image(systemName: "power")
                         .font(.system(size: 11))
@@ -526,7 +333,9 @@ private struct PanelView: View {
             }
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: inPinnedWindow ? nil : 312)
+        .frame(minWidth: inPinnedWindow ? 300 : nil, maxWidth: inPinnedWindow ? .infinity : nil,
+               minHeight: inPinnedWindow ? 420 : nil, maxHeight: inPinnedWindow ? .infinity : nil)
         .background(WindowAccessor { window in
             hostingWindowRef.window = window
         })
@@ -534,12 +343,16 @@ private struct PanelView: View {
             if !inPinnedWindow, hostingWindowRef.window?.isVisible != false {
                 NSApp.activate(ignoringOtherApps: true)
             }
-            panelState.reloadConfig(entries: taskMonitor.entries)
+            panelState.reloadConfig(entries: taskMonitor.entries, hasLoadedEntries: taskMonitor.hasLoadedInitialEntries)
             taskMonitor.refresh(newTasksOnly: true)
-            panelState.syncState(entries: taskMonitor.entries)
         }
         .onChange(of: entriesSyncSignature) { _ in
-            panelState.syncState(entries: taskMonitor.entries)
+            panelState.syncState(entries: taskMonitor.entries, hasLoadedEntries: taskMonitor.hasLoadedInitialEntries)
+        }
+        .onChange(of: taskMonitor.hasLoadedInitialEntries) { loaded in
+            if loaded {
+                panelState.syncState(entries: taskMonitor.entries, hasLoadedEntries: true)
+            }
         }
     }
 
@@ -549,7 +362,7 @@ private struct PanelView: View {
                 Text("GPU 状态").font(.system(size: 13, weight: .bold))
                 Spacer()
                 if let t = monitor.lastUpdate, !monitor.servers.isEmpty {
-                    Text(t.formatted(date: .omitted, time: .shortened))
+                    Text(BoardDateFormatters.clockTime.string(from: t))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -585,7 +398,7 @@ private struct PanelView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: orderedPages.count <= 1 ? 470 : 445)
+                .frame(height: inPinnedWindow ? nil : (orderedPages.count <= 1 ? 470 : 445))
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
             } else {
                 ScrollView {
@@ -593,7 +406,7 @@ private struct PanelView: View {
                         ForEach(monitor.servers) { ServerCard(s: $0) }
                     }
                 }
-                .frame(height: orderedPages.count <= 1 ? 470 : 445)
+                .frame(height: inPinnedWindow ? nil : (orderedPages.count <= 1 ? 470 : 445))
             }
         }
     }
@@ -614,49 +427,57 @@ enum TaskBoardMain {
                 exit(1)
             }
         } else {
+            if let bundleID = Bundle.main.bundleIdentifier {
+                let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+                if !existing.isEmpty {
+                    DistributedNotificationCenter.default().postNotificationName(.init("dev.leap.taskboard.activate"), object: nil)
+                    existing.first?.activate(options: [])
+                    exit(0)
+                }
+            }
             TaskBoardApp.main()
         }
     }
 }
 
-struct TaskBoardApp: App {
-    @StateObject private var monitor = Monitor()
-    @StateObject private var taskMonitor = TaskMonitor()
-    @StateObject private var panelState = PanelState()
-    private let pinController = PinnedWindowController()
+@MainActor
+private final class BoardCoordinator: ObservableObject {
+    let panelState = PanelState()
+    let monitor: Monitor
+    let taskMonitor: TaskMonitor
+    let pinController = PinnedWindowController()
+    private var subscriptions = Set<AnyCancellable>()
 
-    private var barTitle: String {
-        if monitor.servers.isEmpty {
-            return taskMonitor.entries.isEmpty ? "看板" : "\(taskMonitor.entries.count) 任务"
+    init() {
+        monitor = Monitor(config: panelState.config)
+        taskMonitor = TaskMonitor(config: panelState.config)
+        panelState.onConfigChanged = { [weak self] config in
+            self?.monitor.applyConfig(config)
+            self?.taskMonitor.applyConfig(config)
         }
-        if monitor.anyError && monitor.totalFree == 0 { return "⚠️" }
-        let free = monitor.totalFree
-        return "\(free)/\(monitor.totalCount)"
+        panelState.$showingHistory.sink { [weak self] showing in
+            self?.pinController.setAllowsKeyForTextInput(showing)
+        }.store(in: &subscriptions)
+        DistributedNotificationCenter.default().publisher(for: .init("dev.leap.taskboard.activate"))
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.focusPinned(closing: nil) }
+            .store(in: &subscriptions)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panelState.pinnedWindowConfig?.isPinned == true, !self.panelState.isPinned else { return }
+            self.togglePin(anchorFrame: nil, popoverWindow: nil)
+        }
     }
 
-    private var barDotColor: Color {
-        if monitor.servers.isEmpty {
-            return taskMonitor.entries.isEmpty ? .secondary : .accentColor
-        }
-        return monitor.totalFree > 0 ? .green : (monitor.anyError ? .orange : .red)
-    }
-
-    private var barIconName: String {
-        if monitor.servers.isEmpty {
-            return "checklist"
-        }
-        return monitor.anyError ? "exclamationmark.circle.fill" : "circle.fill"
-    }
-
-    private func focusPinned(closing popoverWindow: NSWindow?) {
+    func focusPinned(closing popoverWindow: NSWindow?) {
         guard panelState.isPinned else { return }
         popoverWindow?.orderOut(nil)
         pinController.focus()
     }
 
-    private func togglePin(anchorFrame: NSRect?, popoverWindow: NSWindow?) {
+    func togglePin(anchorFrame: NSRect?, popoverWindow: NSWindow?) {
         if panelState.isPinned {
             panelState.isPinned = false
+            panelState.savePinnedWindow(frame: pinController.frame, isPinned: false)
             pinController.close()
         } else {
             popoverWindow?.orderOut(nil)
@@ -666,42 +487,91 @@ struct TaskBoardApp: App {
                 taskMonitor: taskMonitor,
                 panelState: panelState,
                 inPinnedWindow: true,
-                onTogglePin: { frame, window in
-                    togglePin(anchorFrame: frame, popoverWindow: window)
+                onTogglePin: { [weak self] frame, window in
+                    self?.togglePin(anchorFrame: frame, popoverWindow: window)
                 }
             )
-            pinController.show(rootView: pinnedContent, anchorFrame: anchorFrame) {
-                panelState.isPinned = false
-            }
+            pinController.show(rootView: pinnedContent, anchorFrame: anchorFrame,
+                               savedConfig: panelState.pinnedWindowConfig,
+                               onFrameChange: { [weak self] frame in
+                                   self?.panelState.savePinnedWindow(frame: frame, isPinned: true)
+                               }, onClose: { [weak self] in
+                                   self?.panelState.isPinned = false
+                                   self?.panelState.savePinnedWindow(frame: nil, isPinned: false)
+                               })
+            pinController.setAllowsKeyForTextInput(panelState.showingHistory)
+            panelState.savePinnedWindow(frame: pinController.frame, isPinned: true)
         }
     }
+}
+
+@MainActor
+private struct MenuBarLabelView: View {
+    @ObservedObject var monitor: Monitor
+    @ObservedObject var taskMonitor: TaskMonitor
+
+    private var bar: (icon: String, title: String, color: Color) {
+        let failed = taskMonitor.entries.filter { $0.sample?.status.state == .failed }.count
+        if monitor.servers.isEmpty {
+            return ("checklist", taskMonitor.entries.isEmpty ? "看板" : "\(taskMonitor.entries.count) 任务",
+                    failed > 0 ? .red : .accentColor)
+        }
+        if !monitor.hasAttemptedInitialLoad && monitor.totalCount == 0 && !monitor.anyError {
+            return ("circle.fill", "...", .gray)
+        }
+        if monitor.anyError && monitor.totalFree == 0 {
+            return ("exclamationmark.triangle.fill", "异常", .orange)
+        }
+        let suffix = failed > 0 ? " · \(failed)!" : ""
+        return ("circle.fill", "\(monitor.totalFree)/\(monitor.totalCount)" + suffix,
+                monitor.totalFree > 0 ? .green : .red)
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: bar.icon)
+                .font(.system(size: 9))
+                .foregroundStyle(bar.color)
+            Text(bar.title)
+                .font(.system(size: 12, weight: .medium))
+        }
+        .accessibilityLabel("任务看板 · \(bar.title)")
+    }
+}
+
+@MainActor
+private struct MenuBarContentView: View {
+    let coordinator: BoardCoordinator
+    @ObservedObject var panelState: PanelState
+
+    var body: some View {
+        if panelState.isPinned {
+            PinnedPopoverRedirectView { window in
+                coordinator.focusPinned(closing: window)
+            }
+        } else {
+            PanelView(
+                monitor: coordinator.monitor,
+                taskMonitor: coordinator.taskMonitor,
+                panelState: panelState,
+                inPinnedWindow: false,
+                onTogglePin: { frame, window in
+                    coordinator.togglePin(anchorFrame: frame, popoverWindow: window)
+                }
+            )
+        }
+    }
+}
+
+@MainActor
+struct TaskBoardApp: App {
+    @StateObject private var coordinator = BoardCoordinator()
 
     var body: some Scene {
         MenuBarExtra {
-            if panelState.isPinned {
-                PinnedPopoverRedirectView { window in
-                    focusPinned(closing: window)
-                }
-            } else {
-                PanelView(
-                    monitor: monitor,
-                    taskMonitor: taskMonitor,
-                    panelState: panelState,
-                    inPinnedWindow: false,
-                    onTogglePin: { frame, window in
-                        togglePin(anchorFrame: frame, popoverWindow: window)
-                    }
-                )
-            }
+            MenuBarContentView(coordinator: coordinator, panelState: coordinator.panelState)
         } label: {
-            HStack(spacing: 3) {
-                Image(systemName: barIconName)
-                    .font(.system(size: 9))
-                    .foregroundStyle(barDotColor)
-                Text(barTitle)
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .accessibilityLabel("任务看板 · \(barTitle)")
+            MenuBarLabelView(monitor: coordinator.monitor, taskMonitor: coordinator.taskMonitor)
         }
         .menuBarExtraStyle(.window)
     }

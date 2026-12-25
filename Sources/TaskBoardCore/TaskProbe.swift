@@ -1,17 +1,26 @@
 import Foundation
 
-enum TaskProbe {
+public enum TaskProbe {
     private static let maximumOutput = 256 * 1024
 
-    static func validHost(_ host: String) -> Bool {
-        host.range(of: "^[A-Za-z0-9][A-Za-z0-9_.@-]*$", options: .regularExpression) != nil
+    public static func validHost(_ host: String) -> Bool {
+        host.range(of: "^[A-Za-z0-9][A-Za-z0-9_.@-]*\\z", options: .regularExpression) != nil
     }
 
-    static func validJob(_ job: String) -> Bool {
-        job.range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil
+    public static func validJob(_ job: String) -> Bool {
+        job.range(of: "^[1-9][0-9]*(_[0-9]+)?\\z", options: .regularExpression) != nil
     }
 
-    static func sample(_ source: TaskSource) throws -> TaskStatus {
+    public static func sample(_ source: TaskSource, logger: DebugLogger = .shared) throws -> TaskStatus {
+        do {
+            return try probe(source)
+        } catch {
+            logger.log(category: "probe", error.localizedDescription)
+            throw error
+        }
+    }
+
+    private static func probe(_ source: TaskSource) throws -> TaskStatus {
         switch source {
         case .file(let path):
             let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
@@ -46,24 +55,30 @@ enum TaskProbe {
     private static func querySlurm(host: String, job: String, identity: String?) throws -> TaskStatus {
         guard validHost(host), validJob(job) else { throw TaskWatchError(message: "Slurm 主机或作业 ID 无效。") }
         var arguments = ["-n", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                         "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2",
                          "-o", "ControlMaster=no", "-o", "ControlPath=none"]
         if let identity { arguments += ["-o", "IdentitiesOnly=yes", "-i", identity] }
         let command = """
             export LC_ALL=C
             job='\(job)'
-            queue=$(squeue -h -j "$job" -o '%i|%T|%M|%R' 2>/dev/null)
+            queue=$(squeue -h -j "$job" -o '%i|%T|%M|%R' 2>&1) || {
+                case "$queue" in
+                    *"Invalid job id specified"*) queue='' ;;
+                    *) printf '%s\\n' "$queue" >&2; exit 1 ;;
+                esac
+            }
             if [ -n "$queue" ]; then
                 printf 'queue\\n%s\\n' "$queue"
             else
                 printf 'accounting\\n'
-                sacct -n -P -j "$job" -o JobIDRaw,State,Elapsed,ExitCode
+                sacct -n -P -j "$job" -o JobID,JobIDRaw,State,Elapsed,ExitCode
             fi
             """
-        let output = try run("/usr/bin/ssh", arguments + [host, command], directory: "/")
+        let output = try run("/usr/bin/ssh", arguments + ["--", host, command], directory: "/")
         return try parseSlurm(String(decoding: output, as: UTF8.self), job: job)
     }
 
-    static func parseSlurm(_ output: String, job: String) throws -> TaskStatus {
+    public static func parseSlurm(_ output: String, job: String) throws -> TaskStatus {
         let lines = output.split(whereSeparator: \.isNewline)
         guard let modeIndex = lines.firstIndex(where: { $0 == "queue" || $0 == "accounting" }) else {
             throw TaskWatchError(message: "Slurm 返回了无法识别的输出。")
@@ -71,7 +86,14 @@ enum TaskProbe {
         let accounting = lines[modeIndex] == "accounting"
         let row = lines.dropFirst(modeIndex + 1).map { line in
             line.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
-        }.last { $0.count >= 4 && $0[0] == job }
+        }.compactMap { fields -> [String]? in
+            guard fields.count >= 4, !fields[0].contains(".") else { return nil }
+            if accounting, fields.count >= 5, !fields[4].isEmpty || validJob(fields[1]) {
+                guard !fields[1].contains("."), fields[0] == job || fields[1] == job else { return nil }
+                return Array(fields[1...4])
+            }
+            return fields[0] == job ? fields : nil
+        }.last
         guard let row else {
             return TaskStatus(state: .unknown, phase: "Slurm 作业", detail: "等待调度记录")
         }
@@ -98,41 +120,13 @@ enum TaskProbe {
     }
 
     private static func run(_ executable: String, _ arguments: [String], directory: String) throws -> Data {
-        // Redirect to files so an inherited pipe in a child process cannot stall status collection.
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("TaskBoard-\(UUID())", isDirectory: true)
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let outputURL = scratch.appendingPathComponent("out")
-        let errorURL = scratch.appendingPathComponent("err")
-        try Data().write(to: outputURL)
-        try Data().write(to: errorURL)
-        let stdout = try FileHandle(forUpdating: outputURL)
-        defer { try? stdout.close() }
-        let stderr = try FileHandle(forUpdating: errorURL)
-        defer { try? stderr.close() }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.currentDirectoryURL = URL(fileURLWithPath: directory, isDirectory: true)
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = stdout
-        process.standardError = stderr
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-        try process.run()
-        if finished.wait(timeout: .now() + 15) == .timedOut {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            throw TaskWatchError(message: "查询超时（15 秒）。")
+        let result = try ProcessRunner.run(executable: executable, arguments: arguments, directory: directory)
+        guard !result.timedOut else { throw TaskWatchError(message: "查询超时（15 秒）。") }
+        guard result.exitCode == 0 else {
+            let error = String(decoding: result.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw TaskWatchError(message: error.isEmpty ? "查询退出码 \(result.exitCode)。" : error)
         }
-        guard process.terminationStatus == 0 else {
-            try stderr.seek(toOffset: 0)
-            let error = String(decoding: try stderr.read(upToCount: 512) ?? Data(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            throw TaskWatchError(message: error.isEmpty ? "查询退出码 \(process.terminationStatus)。" : error)
-        }
-        try stdout.seek(toOffset: 0)
-        let data = try stdout.read(upToCount: maximumOutput + 1) ?? Data()
-        guard data.count <= maximumOutput else { throw TaskWatchError(message: "查询输出超过 256 KiB。") }
-        return data
+        guard result.stdout.count <= maximumOutput else { throw TaskWatchError(message: "查询输出超过 256 KiB。") }
+        return result.stdout
     }
 }

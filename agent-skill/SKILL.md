@@ -9,7 +9,7 @@ description: Automatically register trackable long-running work in the local mac
 
 ## 选择状态入口
 
-- **Slurm 作业**：使用提交返回的真实作业号与提交所用的 `~/.ssh/config` 主机别名（或 SSH 目标）。若连接依赖特定本机私钥路径，通过 `--identity` 传入同一路径。作业提交失败或尚未返回作业号时，等到拿到真实作业号再登记。
+- **Slurm 作业**：使用提交返回的真实作业号（支持 `12345_0` 作业数组）与提交所用的 `~/.ssh/config` 主机别名（或 SSH 目标）。若连接依赖特定本机私钥路径，通过 `--identity` 传入同一路径。作业提交失败或尚未返回作业号时，等到拿到真实作业号再登记。
 - **状态文件（JSON）**：传入本机可读的绝对路径。若正在编写后台批处理或导出脚本，可在运行目录原子写入一份独立状态 JSON；对已有程序优先复用现成状态文件。
 - **自定义只读查询命令**：复用能快速退出并在 stdout 输出状态 JSON 的只读脚本或命令，将命令与参数单独传入。GUI 应用调用 SSH 查询时注意加 `-n`、`-o BatchMode=yes`、`-o ControlMaster=no` 且不依赖 stdin。单凭进程存在、日志停止更新或估算耗时百分比，不能判定任务完成。
 
@@ -34,7 +34,9 @@ board='/Applications/任务看板.app/Contents/MacOS/TaskBoard'
 "$board" watch command --name '任务名' --tag lab -- /absolute/path/check-status
 "$board" tag TASK_ID lab
 "$board" list
+"$board" list --json
 "$board" unwatch TASK_ID
+"$board" unwatch --completed
 ```
 
 登记成功后告知用户页签名称，后续采样交由菜单栏应用自动完成。若本机未安装该命令行，说明登记受阻并保留已启动任务及其真实查询入口。
