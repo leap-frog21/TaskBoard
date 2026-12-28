@@ -86,6 +86,7 @@ struct TaskTabs: View {
     let onMoveToFront: (String) -> Void
     let onMoveLeft: (String) -> Void
     let onMoveRight: (String) -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
@@ -121,17 +122,26 @@ struct TaskTabs: View {
                 }
             }
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
+        .padding(3.5)
+        .background(
+            Capsule()
+                .fill(scheme == .light ? Color.black.opacity(0.065) : Color.white.opacity(0.08))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(scheme == .light ? 0.55 : 0.14), lineWidth: 0.6)
+        )
     }
 
     private func tab(_ page: BoardTabItem, index: Int, totalCount: Int, flexibleWidth: Bool) -> some View {
         let isSelected = selection == page.id
-        return HStack(spacing: 3) {
+        let isLight = scheme == .light
+        return HStack(spacing: 3.5) {
             if let dotColor = page.statusColor {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 5, height: 5)
+                    .frame(width: 5.5, height: 5.5)
+                    .shadow(color: dotColor.opacity(0.5), radius: 2)
             }
             Text(page.title)
                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
@@ -142,13 +152,29 @@ struct TaskTabs: View {
                     .foregroundStyle(isSelected ? .primary : .secondary)
             }
         }
-        .padding(.vertical, 4)
-        .padding(.horizontal, flexibleWidth ? 5 : 8)
+        .padding(.vertical, 5)
+        .padding(.horizontal, flexibleWidth ? 6 : 9)
         .frame(maxWidth: flexibleWidth ? .infinity : nil)
         .fixedSize(horizontal: !flexibleWidth, vertical: false)
         .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color.primary.opacity(isSelected ? 0.14 : 0.001))
+            Capsule()
+                .fill(isSelected
+                      ? (isLight ? Color.white.opacity(0.84) : Color.white.opacity(0.20))
+                      : Color.primary.opacity(0.001))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    isSelected
+                        ? Color.white.opacity(isLight ? 0.90 : 0.30)
+                        : Color.clear,
+                    lineWidth: 0.6
+                )
+        )
+        .shadow(
+            color: isSelected ? Color.black.opacity(isLight ? 0.08 : 0.22) : .clear,
+            radius: 3,
+            y: 1
         )
         .overlay(
             TabClickOverlay(
@@ -752,6 +778,7 @@ private struct TaskCardView: View {
                         Circle()
                             .fill(stateColor)
                             .frame(width: 7, height: 7)
+                            .shadow(color: stateColor.opacity(0.45), radius: 2.5)
                             .padding(.top, 4)
                         Text(entry.task.name)
                             .font(.system(size: 12, weight: .semibold))
@@ -954,16 +981,8 @@ private struct TaskCardView: View {
                 }
             }
         }
-        .padding(9)
-        .background(
-            RoundedRectangle(cornerRadius: 9)
-                .fill(Color.primary.opacity(isDragging ? 0.11 : (isExpanded ? 0.065 : 0.048)))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 9)
-                .stroke(isDragging ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
-        )
-        .shadow(color: isDragging ? Color.black.opacity(0.18) : .clear, radius: 6, y: 3)
+        .padding(10.5)
+        .boardGlassCard(cornerRadius: 14, isElevated: isExpanded, isDragging: isDragging)
     }
 
 }
@@ -1019,7 +1038,8 @@ struct ArchiveUndoBar: View {
             Button("撤销", action: undo).buttonStyle(.link)
         }
         .font(.caption)
-        .padding(6)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .boardGlassCard(cornerRadius: 10, isElevated: true)
     }
 }

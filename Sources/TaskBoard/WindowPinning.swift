@@ -45,18 +45,18 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
 
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.sizingOptions = []
-        let size = NSSize(width: 316, height: 540)
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+        let size = NSSize(width: 320, height: 548)
 
         let panel = FloatingBoardPanel(
             contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel, .resizable],
+            styleMask: [.borderless, .nonactivatingPanel, .resizable],
             backing: .buffered,
             defer: false
         )
         panel.minSize = NSSize(width: 300, height: 420)
         panel.maxSize = NSSize(width: 480, height: 820)
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
@@ -64,10 +64,9 @@ final class PinnedWindowController: NSObject, NSWindowDelegate {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
-        panel.backgroundColor = .windowBackgroundColor
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
         panel.delegate = self
         panel.contentView = hostingView
 

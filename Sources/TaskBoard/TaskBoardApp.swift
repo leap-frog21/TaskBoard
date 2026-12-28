@@ -7,11 +7,12 @@ private struct GPURow: View {
     let g: GPUInfo
 
     var body: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 4) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(g.statusColor)
                     .frame(width: 7, height: 7)
+                    .shadow(color: g.statusColor.opacity(0.45), radius: 2.5)
                 Text("\(g.index) · \(g.shortName)")
                     .font(.system(size: 12, weight: .medium))
                 Spacer()
@@ -51,14 +52,18 @@ private struct ServerCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 7) {
             HStack {
-                Text(s.label).font(.system(size: 12, weight: .bold)).lineLimit(1)
+                Text(s.label).font(.system(size: 12.5, weight: .bold)).lineLimit(1)
                 Spacer()
                 if !s.gpus.isEmpty {
-                    Text(badge).font(.caption.bold()).foregroundStyle(color)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(color.opacity(0.15), in: Capsule())
+                    Text(badge)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(color)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(color.opacity(0.14), in: Capsule())
+                        .overlay(Capsule().strokeBorder(color.opacity(0.28), lineWidth: 0.6))
                 } else if s.error == nil { ProgressView().controlSize(.mini) }
             }
             if let error = s.error {
@@ -67,8 +72,8 @@ private struct ServerCard: View {
             }
             ForEach(s.gpus) { GPURow(g: $0) }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.05)))
+        .padding(11)
+        .boardGlassCard(cornerRadius: 14)
     }
 }
 
@@ -250,20 +255,41 @@ private struct PanelView: View {
                     }
                 }
             }
-            HStack(spacing: 10) {
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.clear, Color.primary.opacity(0.12), Color.clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(height: 0.6)
+                .padding(.top, 2)
+
+            HStack(spacing: 6) {
                 Button {
                     panelState.reloadConfig(entries: taskMonitor.entries, hasLoadedEntries: taskMonitor.hasLoadedInitialEntries)
                     monitor.refresh()
                     taskMonitor.refresh(force: true)
                 } label: {
                     Label("立即刷新", systemImage: "arrow.clockwise")
-                        .font(.system(size: 11))
-                        .contentShape(Rectangle())
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6))
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("r", modifiers: .command)
+
                 Spacer()
-                Button {
+
+                GlassToolbarIconButton(
+                    symbol: panelState.notificationsEnabled ? "bell.fill" : "bell.slash",
+                    isActive: panelState.notificationsEnabled,
+                    helpText: panelState.notificationsEnabled ? "关闭系统通知" : "开启任务完成/失败系统通知"
+                ) {
                     if panelState.notificationsEnabled {
                         panelState.setNotificationsEnabled(false)
                         noticeMessage = nil
@@ -280,62 +306,50 @@ private struct PanelView: View {
                             }
                         }
                     }
-                } label: {
-                    Image(systemName: panelState.notificationsEnabled ? "bell.fill" : "bell.slash")
-                        .font(.system(size: 11))
-                        .foregroundStyle(panelState.notificationsEnabled ? Color.accentColor : Color.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help(panelState.notificationsEnabled ? "关闭系统通知" : "开启任务完成/失败系统通知")
-                Button {
+
+                GlassToolbarIconButton(
+                    symbol: "clock.arrow.circlepath",
+                    isActive: panelState.showingHistory,
+                    helpText: panelState.showingHistory ? "返回看板" : "查看任务历史"
+                ) {
                     if !panelState.showingHistory {
                         taskMonitor.reloadHistory()
                     }
                     panelState.showingHistory.toggle()
-                } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 11))
-                        .foregroundStyle(panelState.showingHistory ? Color.accentColor : Color.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help(panelState.showingHistory ? "返回看板" : "查看任务历史")
 
-                Button {
+                GlassToolbarIconButton(
+                    symbol: panelState.isPinned ? "pin.fill" : "pin",
+                    isActive: panelState.isPinned,
+                    helpText: panelState.isPinned ? "取消固定，恢复菜单栏弹窗" : "固定窗口到桌面前端"
+                ) {
                     onTogglePin(hostingWindowRef.window?.frame, inPinnedWindow ? nil : hostingWindowRef.window)
-                } label: {
-                    Image(systemName: panelState.isPinned ? "pin.fill" : "pin")
-                        .font(.system(size: 11))
-                        .foregroundStyle(panelState.isPinned ? Color.accentColor : Color.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help(panelState.isPinned ? "取消固定，恢复菜单栏弹窗" : "固定窗口到桌面前端")
 
-                Button {
+                GlassToolbarIconButton(
+                    symbol: "power",
+                    isActive: false,
+                    helpText: "退出任务看板"
+                ) {
                     panelState.flushPinnedWindow()
                     BoardConfigStore.shared.ioQueue.async {
                         DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
                     }
-                } label: {
-                    Image(systemName: "power")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("退出任务看板")
             }
         }
-        .padding(12)
-        .frame(width: inPinnedWindow ? nil : 312)
+        .padding(14)
+        .frame(width: inPinnedWindow ? nil : 320)
         .frame(minWidth: inPinnedWindow ? 300 : nil, maxWidth: inPinnedWindow ? .infinity : nil,
                minHeight: inPinnedWindow ? 420 : nil, maxHeight: inPinnedWindow ? .infinity : nil)
+        .background(
+            BoardGlassSurface(
+                cornerRadius: inPinnedWindow ? 22 : 0,
+                isPopover: !inPinnedWindow
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: inPinnedWindow ? 22 : 0, style: .continuous))
         .background(WindowAccessor { window in
             hostingWindowRef.window = window
         })
@@ -399,7 +413,7 @@ private struct PanelView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: inPinnedWindow ? nil : (orderedPages.count <= 1 ? 470 : 445))
-                .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.04)))
+                .boardGlassCard(cornerRadius: 14)
             } else {
                 ScrollView {
                     VStack(spacing: 10) {

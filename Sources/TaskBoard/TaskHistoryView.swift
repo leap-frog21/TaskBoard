@@ -81,12 +81,17 @@ struct TaskHistoryView: View {
 
             HStack {
                 Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
                 TextField("搜索任务名、来源或分类…", text: $searchText).textFieldStyle(.plain)
                 if !searchText.isEmpty {
                     Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).help("清除搜索")
                 }
-            }.font(.caption).padding(6).background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .font(.caption)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .boardGlassCard(cornerRadius: 10)
             HStack(spacing: 4) {
                 ForEach(Filter.allCases, id: \.self) { item in
                     Button { filter = item } label: {
@@ -196,8 +201,8 @@ struct TaskHistoryView: View {
                 }.font(.caption)
             }
         }
-        .padding(9)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .padding(10)
+        .boardGlassCard(cornerRadius: 13)
     }
 
     private func summaryText(_ record: TaskHistoryRecord) -> String? {
