@@ -35,6 +35,9 @@ final class PanelState: ObservableObject {
     var ownerAliases: [String: [String: String]] { config.ownerAliases }
     var verboseDebugLog: Bool { config.verboseDebugLog }
     var pinnedWindowConfig: PinnedWindowConfig? { config.pinnedWindow }
+    var appearance: BoardAppearance { config.appearance }
+    var boardTitle: String { config.boardTitle }
+    var titleFontName: String { config.titleFontName }
 
     init() {
         let result = Result { try BoardConfigStore.shared.loadStrict() }
@@ -62,7 +65,11 @@ final class PanelState: ObservableObject {
         }
     }
 
-    func reloadConfig(entries: [WatchedTaskState], hasLoadedEntries: Bool = true) {
+    func reloadConfig(
+        entries: [WatchedTaskState],
+        hasLoadedEntries: Bool = true,
+        onComplete: ((Bool) -> Void)? = nil
+    ) {
         latestEntries = entries
         latestHasLoadedEntries = hasLoadedEntries
         let snapshot = revision
@@ -71,7 +78,11 @@ final class PanelState: ObservableObject {
             let result = Result { try store.loadStrict() }
             DispatchQueue.main.async {
                 guard snapshot == self.revision else {
-                    self.reloadConfig(entries: self.latestEntries, hasLoadedEntries: self.latestHasLoadedEntries)
+                    self.reloadConfig(
+                        entries: self.latestEntries,
+                        hasLoadedEntries: self.latestHasLoadedEntries,
+                        onComplete: onComplete
+                    )
                     return
                 }
                 do {
@@ -84,7 +95,11 @@ final class PanelState: ObservableObject {
                     self.taskOrder = loaded.taskOrder
                     self.syncState(entries: self.latestEntries, hasLoadedEntries: self.latestHasLoadedEntries)
                     self.onConfigChanged?(loaded)
-                } catch { self.configError = error.localizedDescription }
+                    onComplete?(true)
+                } catch {
+                    self.configError = error.localizedDescription
+                    onComplete?(false)
+                }
             }
         }
     }
@@ -108,6 +123,89 @@ final class PanelState: ObservableObject {
         onConfigChanged?(config)
     }
 
+    func setNotificationOptions(
+        enabled: Bool? = nil,
+        taskCompleted: Bool? = nil,
+        taskFailed: Bool? = nil,
+        gpuAvailable: Bool? = nil
+    ) {
+        update {
+            if let enabled { $0.notifications.enabled = enabled }
+            if let taskCompleted { $0.notifications.taskCompleted = taskCompleted }
+            if let taskFailed { $0.notifications.taskFailed = taskFailed }
+            if let gpuAvailable { $0.notifications.gpuAvailable = gpuAvailable }
+        }
+        onConfigChanged?(config)
+    }
+
+    func setAppearance(_ appearance: BoardAppearance) {
+        guard config.appearance != appearance else { return }
+        update { $0.appearance = appearance }
+    }
+
+    func setBoardTitle(_ title: String) {
+        guard config.boardTitle != title else { return }
+        update { $0.boardTitle = title }
+    }
+
+    func setTitleFontName(_ fontName: String) {
+        guard config.titleFontName != fontName else { return }
+        update { $0.titleFontName = fontName }
+    }
+
+    func setRefreshIntervalSeconds(_ seconds: Int) {
+        let clamped = min(max(seconds, 15), 3600)
+        guard config.refreshIntervalSeconds != clamped else { return }
+        update { $0.refreshIntervalSeconds = clamped }
+        onConfigChanged?(config)
+    }
+
+    func setGPUIdleMaxUtil(_ value: Int) {
+        let clamped = min(max(value, 0), 100)
+        guard config.gpuIdleMaxUtil != clamped else { return }
+        update { $0.gpuIdleMaxUtil = clamped }
+        onConfigChanged?(config)
+    }
+
+    func setGPUIdleMaxMemPercent(_ value: Int) {
+        let clamped = min(max(value, 0), 100)
+        guard config.gpuIdleMaxMemPercent != clamped else { return }
+        update { $0.gpuIdleMaxMemPercent = clamped }
+        onConfigChanged?(config)
+    }
+
+    func revealConfigDirectory() {
+        perform({ try $0.ensureConfigFileExists() }) {
+            NSWorkspace.shared.activateFileViewerSelecting([BoardConfigStore.shared.fileURL])
+        }
+    }
+
+    func openConfigInTextEditor() {
+        perform({ try $0.ensureConfigFileExists() }) {
+            let url = BoardConfigStore.shared.fileURL
+            let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+            if FileManager.default.fileExists(atPath: textEdit.path) {
+                NSWorkspace.shared.open([url], withApplicationAt: textEdit, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                    if error != nil {
+                        DispatchQueue.main.async { _ = NSWorkspace.shared.open(url) }
+                    }
+                }
+            } else if !NSWorkspace.shared.open(url) {
+                self.configError = "无法打开 config.json"
+            }
+        }
+    }
+
+    func toggleLightDark(systemColorScheme: ColorScheme) {
+        let currentlyLight: Bool
+        switch config.appearance {
+        case .lightFrosted: currentlyLight = true
+        case .darkFrosted: currentlyLight = false
+        case .system: currentlyLight = (systemColorScheme == .light)
+        }
+        setAppearance(currentlyLight ? .darkFrosted : .lightFrosted)
+    }
+
     func savePinnedWindow(frame: NSRect?, isPinned: Bool) {
         let changed = pinnedWindowConfig?.isPinned != isPinned
         var value = pinnedWindowConfig ?? PinnedWindowConfig()
@@ -124,6 +222,17 @@ final class PanelState: ObservableObject {
         pendingFrame = item
         if changed { flushPinnedWindow() }
         else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item) }
+    }
+
+    func saveWindowSize(_ size: NSSize) {
+        var value = pinnedWindowConfig ?? PinnedWindowConfig()
+        value.width = size.width
+        value.height = size.height
+        config.pinnedWindow = value
+        pendingFrame?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.flushPinnedWindow() }
+        pendingFrame = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
     }
 
     func flushPinnedWindow() {

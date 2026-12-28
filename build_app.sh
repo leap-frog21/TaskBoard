@@ -23,7 +23,7 @@ trap 'rm -rf "$STAGE_DIR"' EXIT
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
 cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/TaskBoard"
 cp "$ROOT_DIR/Packaging/Info.plist" "$STAGE_APP/Contents/Info.plist"
-cp "$ROOT_DIR/Packaging/TaskBoardMonochrome.icns" "$STAGE_APP/Contents/Resources/TaskBoardMonochrome.icns"
+cp "$ROOT_DIR/Packaging/TaskBoardIcon.icns" "$STAGE_APP/Contents/Resources/TaskBoardIcon.icns"
 
 
 if [[ "$SIGN_MODE" == "development" ]]; then

@@ -155,9 +155,43 @@ public struct PinnedWindowConfig: Codable, Equatable, Sendable {
     }
 }
 
+public enum BoardAppearance: String, Codable, Equatable, Sendable, CaseIterable {
+    case system
+    case lightFrosted
+    case darkFrosted
+
+    public var displayName: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .lightFrosted: return "浅色暖雾"
+        case .darkFrosted: return "深色烟熏"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch raw {
+        case "light", "lightfrosted", "light_frosted", "light-frosted":
+            self = .lightFrosted
+        case "dark", "darkfrosted", "dark_frosted", "dark-frosted":
+            self = .darkFrosted
+        case "system", "auto", "":
+            self = .system
+        default:
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "不支持的外观取值：\(raw)"
+            )
+        }
+    }
+}
+
 public struct BoardConfig: Codable, Equatable, Sendable {
     public static let gpuPageID = "gpu"
     public static let otherCategoryID = "other"
+    public static let defaultBoardTitle = "高原喵的看板 🐱"
+    public static let defaultTitleFontName = "HanziPenSC-W5"
 
     public var clampedRefreshInterval: TimeInterval { TimeInterval(min(max(refreshIntervalSeconds, 15), 3600)) }
 
@@ -176,6 +210,9 @@ public struct BoardConfig: Codable, Equatable, Sendable {
     public var notifications: NotificationConfig = NotificationConfig()
     public var verboseDebugLog: Bool = false
     public var pinnedWindow: PinnedWindowConfig? = nil
+    public var appearance: BoardAppearance = .lightFrosted
+    public var boardTitle: String = BoardConfig.defaultBoardTitle
+    public var titleFontName: String = BoardConfig.defaultTitleFontName
 
     public init(
         pageOrder: [String] = [BoardConfig.gpuPageID, "lab", "hpc", BoardConfig.otherCategoryID],
@@ -188,7 +225,10 @@ public struct BoardConfig: Codable, Equatable, Sendable {
         ownerAliases: [String: [String: String]] = [:],
         notifications: NotificationConfig = NotificationConfig(),
         verboseDebugLog: Bool = false,
-        pinnedWindow: PinnedWindowConfig? = nil
+        pinnedWindow: PinnedWindowConfig? = nil,
+        appearance: BoardAppearance = .lightFrosted,
+        boardTitle: String = BoardConfig.defaultBoardTitle,
+        titleFontName: String = BoardConfig.defaultTitleFontName
     ) {
         self.pageOrder = pageOrder
         self.taskOrder = taskOrder
@@ -201,6 +241,9 @@ public struct BoardConfig: Codable, Equatable, Sendable {
         self.notifications = notifications
         self.verboseDebugLog = verboseDebugLog
         self.pinnedWindow = pinnedWindow
+        self.appearance = appearance
+        self.boardTitle = boardTitle
+        self.titleFontName = titleFontName
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -215,7 +258,10 @@ public struct BoardConfig: Codable, Equatable, Sendable {
             ownerAliases: try container.decodeIfPresent([String: [String: String]].self, forKey: .ownerAliases) ?? [:],
             notifications: try container.decodeIfPresent(NotificationConfig.self, forKey: .notifications) ?? NotificationConfig(),
             verboseDebugLog: try container.decodeIfPresent(Bool.self, forKey: .verboseDebugLog) ?? false,
-            pinnedWindow: try container.decodeIfPresent(PinnedWindowConfig.self, forKey: .pinnedWindow)
+            pinnedWindow: try container.decodeIfPresent(PinnedWindowConfig.self, forKey: .pinnedWindow),
+            appearance: try container.decodeIfPresent(BoardAppearance.self, forKey: .appearance) ?? .lightFrosted,
+            boardTitle: try container.decodeIfPresent(String.self, forKey: .boardTitle) ?? BoardConfig.defaultBoardTitle,
+            titleFontName: try container.decodeIfPresent(String.self, forKey: .titleFontName) ?? BoardConfig.defaultTitleFontName
         )
     }
 }

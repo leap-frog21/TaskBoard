@@ -122,14 +122,14 @@ struct TaskTabs: View {
                 }
             }
         }
-        .padding(3.5)
+        .padding(3)
         .background(
-            Capsule()
-                .fill(scheme == .light ? Color.black.opacity(0.065) : Color.white.opacity(0.08))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(scheme == .light ? Color.black.opacity(0.045) : Color.white.opacity(0.075))
         )
         .overlay(
-            Capsule()
-                .strokeBorder(Color.white.opacity(scheme == .light ? 0.55 : 0.14), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(scheme == .light ? 0.42 : 0.11), lineWidth: 0.5)
         )
     }
 
@@ -157,23 +157,23 @@ struct TaskTabs: View {
         .frame(maxWidth: flexibleWidth ? .infinity : nil)
         .fixedSize(horizontal: !flexibleWidth, vertical: false)
         .background(
-            Capsule()
+            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .fill(isSelected
-                      ? (isLight ? Color.white.opacity(0.84) : Color.white.opacity(0.20))
+                      ? (isLight ? Color.white.opacity(0.70) : Color.white.opacity(0.18))
                       : Color.primary.opacity(0.001))
         )
         .overlay(
-            Capsule()
+            RoundedRectangle(cornerRadius: 9.5, style: .continuous)
                 .strokeBorder(
                     isSelected
-                        ? Color.white.opacity(isLight ? 0.90 : 0.30)
+                        ? Color.white.opacity(isLight ? 0.72 : 0.22)
                         : Color.clear,
-                    lineWidth: 0.6
+                    lineWidth: 0.5
                 )
         )
         .shadow(
-            color: isSelected ? Color.black.opacity(isLight ? 0.08 : 0.22) : .clear,
-            radius: 3,
+            color: isSelected ? Color.black.opacity(isLight ? 0.05 : 0.16) : .clear,
+            radius: 2.5,
             y: 1
         )
         .overlay(
@@ -523,17 +523,6 @@ struct TaskCategoryPage: View {
                     .buttonStyle(.plain)
                     .help("全部收起")
                 }
-                Button {
-                    onOpenConfig()
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("打开 config.json 配置分类页与 GPU 主机")
             }
 
             ScrollView {

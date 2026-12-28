@@ -30,9 +30,63 @@ enum BoardDateFormatters {
     static let exportDay = formatter("yyyy-MM-dd")
 }
 
+extension BoardAppearance {
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .lightFrosted: return .light
+        case .darkFrosted: return .dark
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .lightFrosted: return NSAppearance(named: .aqua)
+        case .darkFrosted: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    func isLight(in scheme: ColorScheme) -> Bool {
+        switch self {
+        case .lightFrosted: return true
+        case .darkFrosted: return false
+        case .system: return scheme == .light
+        }
+    }
+}
+
+#if compiler(>=6.2)
+@available(macOS 26.0, *)
+struct NativeGlassSurfaceView: NSViewRepresentable {
+    let appearance: BoardAppearance
+    let cornerRadius: CGFloat
+    let tintColor: NSColor?
+
+    func makeNSView(context: Context) -> NSGlassEffectView {
+        let view = NSGlassEffectView()
+        view.style = .regular
+        view.cornerRadius = cornerRadius
+        view.tintColor = tintColor
+        view.appearance = appearance.nsAppearance
+        return view
+    }
+
+    func updateNSView(_ nsView: NSGlassEffectView, context: Context) {
+        if nsView.cornerRadius != cornerRadius { nsView.cornerRadius = cornerRadius }
+        nsView.tintColor = tintColor
+        let target = appearance.nsAppearance
+        if nsView.appearance?.name != target?.name {
+            nsView.appearance = target
+        }
+    }
+}
+#endif
+
 struct VisualEffectBlur: NSViewRepresentable {
     let material: NSVisualEffectView.Material
     let blendingMode: NSVisualEffectView.BlendingMode
+    let appearance: BoardAppearance
     let cornerRadius: CGFloat
 
     func makeNSView(context: Context) -> NSVisualEffectView {
@@ -44,6 +98,7 @@ struct VisualEffectBlur: NSViewRepresentable {
         view.layer?.cornerRadius = cornerRadius
         view.layer?.cornerCurve = .continuous
         view.layer?.masksToBounds = true
+        view.appearance = appearance.nsAppearance
         return view
     }
 
@@ -53,68 +108,159 @@ struct VisualEffectBlur: NSViewRepresentable {
         if nsView.layer?.cornerRadius != cornerRadius {
             nsView.layer?.cornerRadius = cornerRadius
         }
+        let target = appearance.nsAppearance
+        if nsView.appearance?.name != target?.name {
+            nsView.appearance = target
+        }
     }
 }
 
 struct BoardGlassSurface: View {
+    let appearance: BoardAppearance
     let cornerRadius: CGFloat
-    var isPopover: Bool = false
 
     @Environment(\.colorScheme) private var scheme
 
-    private var isLight: Bool { scheme == .light }
+    private var isLight: Bool { appearance.isLight(in: scheme) }
+
+    private var nativeTintColor: NSColor {
+        isLight
+            ? NSColor(srgbRed: 0.99, green: 0.98, blue: 0.96, alpha: 0.14)
+            : NSColor(srgbRed: 0.12, green: 0.13, blue: 0.15, alpha: 0.34)
+    }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        ZStack {
-            if !isPopover {
-                VisualEffectBlur(
-                    material: isLight ? .popover : .hudWindow,
-                    blendingMode: .behindWindow,
-                    cornerRadius: cornerRadius
-                )
-            }
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            NativeGlassSurfaceView(
+                appearance: appearance,
+                cornerRadius: cornerRadius,
+                tintColor: nativeTintColor
+            )
+        } else {
+            fallbackGlassSurface
+        }
+        #else
+        fallbackGlassSurface
+        #endif
+    }
 
+    private var fallbackGlassSurface: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return ZStack {
+            VisualEffectBlur(
+                material: isLight ? .underWindowBackground : .hudWindow,
+                blendingMode: .behindWindow,
+                appearance: appearance,
+                cornerRadius: cornerRadius
+            )
             shape.fill(
-                LinearGradient(
-                    colors: gradientColors,
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+                isLight
+                    ? Color(red: 0.98, green: 0.97, blue: 0.95).opacity(0.20)
+                    : Color(red: 0.14, green: 0.15, blue: 0.17).opacity(0.28)
             )
         }
         .overlay(
-            Group {
-                if !isPopover {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: isLight
-                                ? [Color.white.opacity(0.84), Color.white.opacity(0.28)]
-                                : [Color.white.opacity(0.34), Color.white.opacity(0.08)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.0
-                    )
-                }
-            }
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: isLight
+                        ? [Color.white.opacity(0.68), Color.white.opacity(0.20)]
+                        : [Color.white.opacity(0.22), Color.white.opacity(0.06)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.8
+            )
         )
     }
+}
 
-    private var gradientColors: [Color] {
-        if isPopover {
-            return isLight
-                ? [Color.white.opacity(0.26), Color.white.opacity(0.08), Color.white.opacity(0.16)]
-                : [Color.white.opacity(0.08), Color.white.opacity(0.02), Color.white.opacity(0.05)]
+struct BoardSignatureHeader: View {
+    let title: String
+    let fontName: String
+    let appearance: BoardAppearance
+    let onOpenConfig: () -> Void
+    let onToggleTheme: () -> Void
+    let onSelectAppearance: (BoardAppearance) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var isLight: Bool { appearance.isLight(in: scheme) }
+    private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var titleFont: Font {
+        let name = fontName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, NSFont(name: name, size: 21) != nil {
+            return .custom(name, size: 21)
         }
-        return isLight
-            ? [Color.white.opacity(0.46), Color.white.opacity(0.18), Color.white.opacity(0.28)]
-            : [Color.white.opacity(0.12), Color.white.opacity(0.03), Color.white.opacity(0.06)]
+        return .system(size: 16, weight: .semibold, design: .rounded)
+    }
+
+    private var signatureColor: Color {
+        isLight
+            ? Color(red: 0.24, green: 0.22, blue: 0.20).opacity(0.92)
+            : Color(red: 0.96, green: 0.95, blue: 0.93).opacity(0.94)
+    }
+
+    private var themeToggleHelp: String {
+        switch appearance {
+        case .lightFrosted:
+            return "当前：浅色暖雾玻璃 · 点击切至深色烟熏（右键可选跟随系统）"
+        case .darkFrosted:
+            return "当前：深色烟熏玻璃 · 点击切至浅色暖雾（右键可选跟随系统）"
+        case .system:
+            return "当前：跟随系统 · 点击切换浅色暖雾 / 深色烟熏（右键可指定）"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            GlassToolbarIconButton(
+                symbol: "gearshape",
+                isActive: false,
+                helpText: "偏好设置…",
+                action: onOpenConfig
+            )
+
+            Spacer(minLength: 4)
+
+            if !trimmedTitle.isEmpty {
+                Text(trimmedTitle)
+                    .font(titleFont)
+                    .foregroundStyle(signatureColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.vertical, 1)
+            }
+
+            Spacer(minLength: 4)
+
+            GlassToolbarIconButton(
+                symbol: isLight ? "moon.stars" : "sun.max",
+                isActive: false,
+                helpText: themeToggleHelp,
+                action: onToggleTheme
+            )
+            .contextMenu {
+                ForEach(BoardAppearance.allCases, id: \.self) { option in
+                    Button {
+                        onSelectAppearance(option)
+                    } label: {
+                        if option == appearance {
+                            Label(option.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(option.displayName)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 1)
     }
 }
 
 struct BoardGlassCardStyle: ViewModifier {
-    var cornerRadius: CGFloat = 14
+    var cornerRadius: CGFloat = 16
     var isElevated: Bool = false
     var isDragging: Bool = false
 
@@ -126,33 +272,35 @@ struct BoardGlassCardStyle: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let fillColor: Color = {
             if isDragging {
-                return isLight ? Color.white.opacity(0.74) : Color.white.opacity(0.16)
+                return isLight ? Color.white.opacity(0.54) : Color.white.opacity(0.16)
             }
             if isElevated {
-                return isLight ? Color.white.opacity(0.56) : Color.white.opacity(0.105)
+                return isLight ? Color.white.opacity(0.30) : Color.white.opacity(0.095)
             }
-            return isLight ? Color.white.opacity(0.42) : Color.white.opacity(0.075)
+            return isLight ? Color.white.opacity(0.18) : Color.white.opacity(0.055)
         }()
 
         let strokeColor: Color = {
-            if isDragging { return Color.accentColor.opacity(0.65) }
-            return isLight ? Color.white.opacity(0.72) : Color.white.opacity(0.16)
+            if isDragging { return Color.accentColor.opacity(0.60) }
+            return isLight ? Color.white.opacity(0.42) : Color.white.opacity(0.11)
         }()
 
         content
             .background(shape.fill(fillColor))
-            .overlay(shape.strokeBorder(strokeColor, lineWidth: isDragging ? 1.2 : 0.7))
+            .overlay(shape.strokeBorder(strokeColor, lineWidth: isDragging ? 1.0 : 0.5))
             .shadow(
-                color: Color.black.opacity(isDragging ? 0.22 : (isLight ? 0.055 : 0.16)),
-                radius: isDragging ? 8 : 4,
+                color: isDragging
+                    ? Color.black.opacity(0.16)
+                    : Color.black.opacity(isLight ? 0.02 : 0.10),
+                radius: isDragging ? 8 : 2,
                 x: 0,
-                y: isDragging ? 4 : 1.5
+                y: isDragging ? 4 : 1
             )
     }
 }
 
 extension View {
-    func boardGlassCard(cornerRadius: CGFloat = 14, isElevated: Bool = false, isDragging: Bool = false) -> some View {
+    func boardGlassCard(cornerRadius: CGFloat = 16, isElevated: Bool = false, isDragging: Bool = false) -> some View {
         modifier(BoardGlassCardStyle(cornerRadius: cornerRadius, isElevated: isElevated, isDragging: isDragging))
     }
 }

@@ -32,7 +32,9 @@ private struct GPURow: View {
                 Text("\(GPUInfo.mem(g.memUsed)) / \(GPUInfo.mem(g.memTotal))")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .frame(width: 110, alignment: .trailing)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(width: 96, alignment: .trailing)
             }
         }
     }
@@ -77,36 +79,14 @@ private struct ServerCard: View {
     }
 }
 
-private struct PinnedPopoverRedirectView: View {
-    let onRedirect: (NSWindow?) -> Void
-    @State private var hostingWindowRef = WeakWindowRef()
-    @State private var noticeMessage: String?
-
-    var body: some View {
-        Color.clear
-            .frame(width: 1, height: 1)
-            .background(WindowAccessor(
-                onResolve: { window in
-                    hostingWindowRef.window = window
-                },
-                onWindowPresent: { window in
-                    onRedirect(window)
-                }
-            ))
-            .onAppear {
-                if let window = hostingWindowRef.window, window.isVisible {
-                    onRedirect(window)
-                }
-            }
-    }
-}
-
 private struct PanelView: View {
     @ObservedObject var monitor: Monitor
     @ObservedObject var taskMonitor: TaskMonitor
     @ObservedObject var panelState: PanelState
     let inPinnedWindow: Bool
     let onTogglePin: (NSRect?, NSWindow?) -> Void
+    let onOpenSettings: () -> Void
+    @Environment(\.colorScheme) private var systemColorScheme
     @State private var hostingWindowRef = WeakWindowRef()
     @State private var noticeMessage: String?
 
@@ -163,14 +143,22 @@ private struct PanelView: View {
                     records: taskMonitor.history,
                     activeGenerations: Set(taskMonitor.entries.map(\.task.generation)),
                     categories: panelState.categories,
-                    inPinnedWindow: inPinnedWindow,
+                    inPinnedWindow: true,
                     rewatchMessage: taskMonitor.rewatchMessage,
                     onRewatch: taskMonitor.rewatch,
                     historyError: taskMonitor.historyError ?? taskMonitor.registryError,
                     onClose: { panelState.showingHistory = false }
                 )
-                .frame(height: inPinnedWindow ? nil : 495)
+                .frame(maxHeight: .infinity)
             } else {
+                BoardSignatureHeader(
+                    title: panelState.boardTitle,
+                    fontName: panelState.titleFontName,
+                    appearance: panelState.appearance,
+                    onOpenConfig: onOpenSettings,
+                    onToggleTheme: { panelState.toggleLightDark(systemColorScheme: systemColorScheme) },
+                    onSelectAppearance: { panelState.setAppearance($0) }
+                )
                 if orderedPages.count > 1 {
                     TaskTabs(
                         pages: orderedPages,
@@ -233,7 +221,7 @@ private struct PanelView: View {
                             taskMonitor.remove(entry.id, generation: entry.task.generation)
                         },
                         onOpenConfig: panelState.openConfigFile,
-                        inPinnedWindow: inPinnedWindow,
+                        inPinnedWindow: true,
                         refreshingGenerations: taskMonitor.refreshingGenerations,
                         recentlyArchivedCount: taskMonitor.recentlyArchived.count,
                         recentlyArchivedTitle: taskMonitor.recentlyArchived.first?.name,
@@ -246,7 +234,7 @@ private struct PanelView: View {
                         onRefreshTask: taskMonitor.refreshSingle
                     )
                     .id(categoryID)
-                    .frame(height: inPinnedWindow ? nil : 470)
+                    .frame(maxHeight: .infinity)
                 } else {
                     gpuPage
                     if !taskMonitor.recentlyArchived.isEmpty {
@@ -255,29 +243,21 @@ private struct PanelView: View {
                     }
                 }
             }
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [Color.clear, Color.primary.opacity(0.12), Color.clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(height: 0.6)
-                .padding(.top, 2)
-
             HStack(spacing: 6) {
                 Button {
-                    panelState.reloadConfig(entries: taskMonitor.entries, hasLoadedEntries: taskMonitor.hasLoadedInitialEntries)
-                    monitor.refresh()
-                    taskMonitor.refresh(force: true)
+                    panelState.reloadConfig(
+                        entries: taskMonitor.entries,
+                        hasLoadedEntries: taskMonitor.hasLoadedInitialEntries
+                    ) { _ in
+                        monitor.refresh()
+                        taskMonitor.refresh(force: true)
+                    }
                 } label: {
                     Label("立即刷新", systemImage: "arrow.clockwise")
                         .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.84))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4.5)
-                        .background(Color.primary.opacity(0.07), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.6))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -338,25 +318,43 @@ private struct PanelView: View {
                     }
                 }
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(panelState.appearance.isLight(in: systemColorScheme)
+                          ? Color.black.opacity(0.045)
+                          : Color.white.opacity(0.075))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(
+                        Color.white.opacity(panelState.appearance.isLight(in: systemColorScheme) ? 0.42 : 0.11),
+                        lineWidth: 0.5
+                    )
+            )
         }
-        .padding(14)
-        .frame(width: inPinnedWindow ? nil : 320)
-        .frame(minWidth: inPinnedWindow ? 300 : nil, maxWidth: inPinnedWindow ? .infinity : nil,
-               minHeight: inPinnedWindow ? 420 : nil, maxHeight: inPinnedWindow ? .infinity : nil)
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
             BoardGlassSurface(
-                cornerRadius: inPinnedWindow ? 22 : 0,
-                isPopover: !inPinnedWindow
+                appearance: panelState.appearance,
+                cornerRadius: 34
             )
         )
-        .clipShape(RoundedRectangle(cornerRadius: inPinnedWindow ? 22 : 0, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+        .environment(\.colorScheme, panelState.appearance.preferredColorScheme ?? systemColorScheme)
+        .preferredColorScheme(panelState.appearance.preferredColorScheme)
         .background(WindowAccessor { window in
             hostingWindowRef.window = window
-        })
-        .onAppear {
-            if !inPinnedWindow, hostingWindowRef.window?.isVisible != false {
-                NSApp.activate(ignoringOtherApps: true)
+            if let window, window.appearance?.name != panelState.appearance.nsAppearance?.name {
+                window.appearance = panelState.appearance.nsAppearance
             }
+        })
+        .onChange(of: panelState.appearance) { next in
+            hostingWindowRef.window?.appearance = next.nsAppearance
+        }
+        .onAppear {
             panelState.reloadConfig(entries: taskMonitor.entries, hasLoadedEntries: taskMonitor.hasLoadedInitialEntries)
             taskMonitor.refresh(newTasksOnly: true)
         }
@@ -380,17 +378,6 @@ private struct PanelView: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
-                Button {
-                    panelState.openConfigFile()
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("打开 config.json 配置分类页与 GPU 主机")
             }
             if monitor.servers.isEmpty {
                 VStack(spacing: 10) {
@@ -411,16 +398,15 @@ private struct PanelView: View {
                     .controlSize(.small)
                     Spacer()
                 }
-                .frame(maxWidth: .infinity)
-                .frame(height: inPinnedWindow ? nil : (orderedPages.count <= 1 ? 470 : 445))
-                .boardGlassCard(cornerRadius: 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .boardGlassCard(cornerRadius: 16)
             } else {
                 ScrollView {
                     VStack(spacing: 10) {
                         ForEach(monitor.servers) { ServerCard(s: $0) }
                     }
                 }
-                .frame(height: inPinnedWindow ? nil : (orderedPages.count <= 1 ? 470 : 445))
+                .frame(maxHeight: .infinity)
             }
         }
     }
@@ -450,22 +436,33 @@ enum TaskBoardMain {
                     exit(0)
                 }
             }
-            TaskBoardApp.main()
+            let app = NSApplication.shared
+            let delegate = TaskBoardAppDelegate()
+            app.delegate = delegate
+            app.setActivationPolicy(.accessory)
+            app.run()
         }
     }
 }
 
 @MainActor
-private final class BoardCoordinator: ObservableObject {
+private final class BoardCoordinator: NSObject, ObservableObject {
     let panelState = PanelState()
     let monitor: Monitor
     let taskMonitor: TaskMonitor
     let pinController = PinnedWindowController()
+    let dropdownController = DropdownPanelController()
+    private var statusItem: NSStatusItem?
+    private var settingsWindow: NSWindow?
     private var subscriptions = Set<AnyCancellable>()
 
-    init() {
+    override init() {
         monitor = Monitor(config: panelState.config)
         taskMonitor = TaskMonitor(config: panelState.config)
+        super.init()
+
+        setupStatusItem()
+
         panelState.onConfigChanged = { [weak self] config in
             self?.monitor.applyConfig(config)
             self?.taskMonitor.applyConfig(config)
@@ -473,27 +470,185 @@ private final class BoardCoordinator: ObservableObject {
         panelState.$showingHistory.sink { [weak self] showing in
             self?.pinController.setAllowsKeyForTextInput(showing)
         }.store(in: &subscriptions)
-        DistributedNotificationCenter.default().publisher(for: .init("dev.leap.taskboard.activate"))
-            .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.focusPinned(closing: nil) }
+        panelState.$config.map(\.appearance).removeDuplicates().sink { [weak self] appearance in
+            self?.pinController.applyAppearance(appearance)
+            self?.dropdownController.applyAppearance(appearance)
+        }.store(in: &subscriptions)
+
+        monitor.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleStatusItemUpdate() }
             .store(in: &subscriptions)
+        taskMonitor.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.scheduleStatusItemUpdate() }
+            .store(in: &subscriptions)
+
+        DistributedNotificationCenter.default().publisher(for: .init("dev.leap.taskboard.activate"))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.handleExternalActivate() }
+            .store(in: &subscriptions)
+
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.panelState.pinnedWindowConfig?.isPinned == true, !self.panelState.isPinned else { return }
-            self.togglePin(anchorFrame: nil, popoverWindow: nil)
+            guard let self else { return }
+            self.updateStatusItemDisplay()
+            if self.panelState.pinnedWindowConfig?.isPinned == true, !self.panelState.isPinned {
+                self.togglePin(anchorFrame: nil, popoverWindow: nil)
+            }
         }
     }
 
-    func focusPinned(closing popoverWindow: NSWindow?) {
-        guard panelState.isPinned else { return }
-        popoverWindow?.orderOut(nil)
-        pinController.focus()
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(handleStatusItemClick)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.imagePosition = .imageLeading
+            button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        }
+        statusItem = item
+        updateStatusItemDisplay()
+    }
+
+    private func scheduleStatusItemUpdate() {
+        DispatchQueue.main.async { [weak self] in
+            self?.updateStatusItemDisplay()
+        }
+    }
+
+    private func updateStatusItemDisplay() {
+        guard let button = statusItem?.button else { return }
+        let failed = taskMonitor.entries.filter { $0.sample?.status.state == .failed }.count
+        let symbolName: String
+        let title: String
+        let color: NSColor
+
+        if monitor.servers.isEmpty {
+            symbolName = "checklist"
+            title = taskMonitor.entries.isEmpty ? "看板" : "\(taskMonitor.entries.count) 任务"
+            color = failed > 0 ? .systemRed : .controlAccentColor
+        } else if !monitor.hasAttemptedInitialLoad && monitor.totalCount == 0 && !monitor.anyError {
+            symbolName = "circle.fill"
+            title = "..."
+            color = .systemGray
+        } else if monitor.anyError && monitor.totalFree == 0 {
+            symbolName = "exclamationmark.triangle.fill"
+            title = "异常"
+            color = .systemOrange
+        } else {
+            let suffix = failed > 0 ? " · \(failed)!" : ""
+            symbolName = "circle.fill"
+            title = "\(monitor.totalFree)/\(monitor.totalCount)" + suffix
+            color = monitor.totalFree > 0 ? .systemGreen : .systemRed
+        }
+
+        let pointSize: CGFloat = symbolName == "circle.fill" ? 8.5 : 11
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "任务看板")?.withSymbolConfiguration(cfg) {
+            img.isTemplate = false
+            button.image = img
+        }
+        button.title = " " + title
+        button.toolTip = "任务看板 · \(title)"
+    }
+
+    @objc private func handleStatusItemClick() {
+        if panelState.isPinned {
+            pinController.focus()
+            return
+        }
+        if dropdownController.isVisible {
+            dropdownController.hide()
+        } else {
+            showDropdown()
+        }
+    }
+
+    func handleExternalActivate() {
+        if panelState.isPinned {
+            pinController.focus()
+        } else if !dropdownController.isVisible {
+            showDropdown()
+        }
+    }
+
+    private func statusBarAnchorRect() -> NSRect? {
+        guard let button = statusItem?.button, let win = button.window else { return nil }
+        return win.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    private func preferredPanelSize() -> NSSize? {
+        guard let cfg = panelState.pinnedWindowConfig,
+              let w = cfg.width, let h = cfg.height,
+              w.isFinite, h.isFinite, w > 0, h > 0 else { return nil }
+        return NSSize(width: w, height: h)
+    }
+
+    private func openSettingsWindow() {
+        dropdownController.hide()
+        if let existing = settingsWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+        let view = BoardSettingsView(panelState: panelState) { [weak self] in
+            guard let self else { return }
+            self.panelState.reloadConfig(
+                entries: self.taskMonitor.entries,
+                hasLoadedEntries: self.taskMonitor.hasLoadedInitialEntries
+            ) { _ in
+                self.monitor.refresh()
+                self.taskMonitor.refresh(force: true)
+            }
+        }
+        let hosting = NSHostingController(rootView: view)
+        let win = NSWindow(contentViewController: hosting)
+        win.title = "任务看板 · 偏好设置"
+        win.styleMask = [.titled, .closable]
+        win.isReleasedWhenClosed = false
+        win.setContentSize(NSSize(width: 450, height: 530))
+        win.center()
+        settingsWindow = win
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
+    private func showDropdown() {
+        let dropdownContent = PanelView(
+            monitor: monitor,
+            taskMonitor: taskMonitor,
+            panelState: panelState,
+            inPinnedWindow: false,
+            onTogglePin: { [weak self] frame, _ in
+                self?.togglePin(anchorFrame: frame, popoverWindow: nil)
+            },
+            onOpenSettings: { [weak self] in
+                self?.openSettingsWindow()
+            }
+        )
+        dropdownController.show(
+            rootView: dropdownContent,
+            appearance: panelState.appearance,
+            preferredSize: preferredPanelSize(),
+            anchorRect: statusBarAnchorRect(),
+            anchorWindow: statusItem?.button?.window,
+            onSizeChange: { [weak self] newSize in
+                self?.panelState.saveWindowSize(newSize)
+            }
+        )
     }
 
     func togglePin(anchorFrame: NSRect?, popoverWindow: NSWindow?) {
         if panelState.isPinned {
+            let lastFrame = pinController.frame
             panelState.isPinned = false
-            panelState.savePinnedWindow(frame: pinController.frame, isPinned: false)
+            panelState.savePinnedWindow(frame: lastFrame, isPinned: false)
             pinController.close()
         } else {
+            let sourceFrame = anchorFrame ?? dropdownController.frame
+            dropdownController.hide()
             popoverWindow?.orderOut(nil)
             panelState.isPinned = true
             let pinnedContent = PanelView(
@@ -503,9 +658,12 @@ private final class BoardCoordinator: ObservableObject {
                 inPinnedWindow: true,
                 onTogglePin: { [weak self] frame, window in
                     self?.togglePin(anchorFrame: frame, popoverWindow: window)
+                },
+                onOpenSettings: { [weak self] in
+                    self?.openSettingsWindow()
                 }
             )
-            pinController.show(rootView: pinnedContent, anchorFrame: anchorFrame,
+            pinController.show(rootView: pinnedContent, appearance: panelState.appearance, anchorFrame: sourceFrame,
                                savedConfig: panelState.pinnedWindowConfig,
                                onFrameChange: { [weak self] frame in
                                    self?.panelState.savePinnedWindow(frame: frame, isPinned: true)
@@ -520,73 +678,16 @@ private final class BoardCoordinator: ObservableObject {
 }
 
 @MainActor
-private struct MenuBarLabelView: View {
-    @ObservedObject var monitor: Monitor
-    @ObservedObject var taskMonitor: TaskMonitor
+final class TaskBoardAppDelegate: NSObject, NSApplicationDelegate {
+    private var coordinator: BoardCoordinator?
 
-    private var bar: (icon: String, title: String, color: Color) {
-        let failed = taskMonitor.entries.filter { $0.sample?.status.state == .failed }.count
-        if monitor.servers.isEmpty {
-            return ("checklist", taskMonitor.entries.isEmpty ? "看板" : "\(taskMonitor.entries.count) 任务",
-                    failed > 0 ? .red : .accentColor)
-        }
-        if !monitor.hasAttemptedInitialLoad && monitor.totalCount == 0 && !monitor.anyError {
-            return ("circle.fill", "...", .gray)
-        }
-        if monitor.anyError && monitor.totalFree == 0 {
-            return ("exclamationmark.triangle.fill", "异常", .orange)
-        }
-        let suffix = failed > 0 ? " · \(failed)!" : ""
-        return ("circle.fill", "\(monitor.totalFree)/\(monitor.totalCount)" + suffix,
-                monitor.totalFree > 0 ? .green : .red)
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        coordinator = BoardCoordinator()
     }
 
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: bar.icon)
-                .font(.system(size: 9))
-                .foregroundStyle(bar.color)
-            Text(bar.title)
-                .font(.system(size: 12, weight: .medium))
-        }
-        .accessibilityLabel("任务看板 · \(bar.title)")
-    }
-}
-
-@MainActor
-private struct MenuBarContentView: View {
-    let coordinator: BoardCoordinator
-    @ObservedObject var panelState: PanelState
-
-    var body: some View {
-        if panelState.isPinned {
-            PinnedPopoverRedirectView { window in
-                coordinator.focusPinned(closing: window)
-            }
-        } else {
-            PanelView(
-                monitor: coordinator.monitor,
-                taskMonitor: coordinator.taskMonitor,
-                panelState: panelState,
-                inPinnedWindow: false,
-                onTogglePin: { frame, window in
-                    coordinator.togglePin(anchorFrame: frame, popoverWindow: window)
-                }
-            )
-        }
-    }
-}
-
-@MainActor
-struct TaskBoardApp: App {
-    @StateObject private var coordinator = BoardCoordinator()
-
-    var body: some Scene {
-        MenuBarExtra {
-            MenuBarContentView(coordinator: coordinator, panelState: coordinator.panelState)
-        } label: {
-            MenuBarLabelView(monitor: coordinator.monitor, taskMonitor: coordinator.taskMonitor)
-        }
-        .menuBarExtraStyle(.window)
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        coordinator?.handleExternalActivate()
+        return false
     }
 }

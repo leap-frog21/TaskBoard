@@ -19,22 +19,35 @@ final class ConfigAndCategoryTests: StoreTestCase {
         XCTAssertEqual(old.notifications, NotificationConfig())
         XCTAssertEqual(old.clampedRefreshInterval, 60)
         XCTAssertNil(old.pinnedWindow)
+        XCTAssertEqual(old.appearance, .lightFrosted)
+        XCTAssertEqual(old.boardTitle, BoardConfig.defaultBoardTitle)
+        XCTAssertEqual(old.titleFontName, BoardConfig.defaultTitleFontName)
         XCTAssertEqual(BoardConfig().categories.first?.matchHostKeywords, [])
         try config.update {
             $0.refreshIntervalSeconds = 1
             $0.gpuIdleMaxUtil = 120
             $0.pinnedWindow = PinnedWindowConfig(isPinned: true, width: 310)
+            $0.appearance = .darkFrosted
+            $0.boardTitle = "自定义签名"
+            $0.titleFontName = "STXingkaiSC-Bold"
         }
         let updated = try config.loadStrict()
         XCTAssertEqual(updated.clampedRefreshInterval, 15)
         XCTAssertEqual(updated.gpuIdleMaxUtil, 100)
         XCTAssertEqual(updated.pinnedWindow?.width, 310)
-        let partial = #"{"refreshIntervalSeconds":4000,"gpuIdleMaxMemPercent":-2,"notifications":{"enabled":true},"pinnedWindow":{}}"#
+        XCTAssertEqual(updated.appearance, .darkFrosted)
+        XCTAssertEqual(updated.boardTitle, "自定义签名")
+        XCTAssertEqual(updated.titleFontName, "STXingkaiSC-Bold")
+        let partial = #"{"refreshIntervalSeconds":4000,"gpuIdleMaxMemPercent":-2,"notifications":{"enabled":true},"pinnedWindow":{},"appearance":"dark"}"#
         let decoded = try JSONDecoder().decode(BoardConfig.self, from: Data(partial.utf8))
         XCTAssertEqual(decoded.clampedRefreshInterval, 3600)
         XCTAssertEqual(decoded.gpuIdleMaxMemPercent, 0)
         XCTAssertEqual(decoded.notifications, NotificationConfig(enabled: true))
         XCTAssertEqual(decoded.pinnedWindow, PinnedWindowConfig())
+        XCTAssertEqual(decoded.appearance, .darkFrosted)
+        XCTAssertThrowsError(try JSONDecoder().decode(BoardConfig.self, from: Data(#"{"appearance":123}"#.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(BoardConfig.self, from: Data(#"{"appearance":{}}"#.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(BoardConfig.self, from: Data(#"{"appearance":"invalid"}"#.utf8)))
         try Data("bad".utf8).write(to: config.fileURL)
         XCTAssertThrowsError(try config.update { $0.verboseDebugLog = true })
         XCTAssertEqual(try Data(contentsOf: config.fileURL), Data("bad".utf8))
