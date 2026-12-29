@@ -144,6 +144,7 @@ private struct PanelView: View {
                     activeGenerations: Set(taskMonitor.entries.map(\.task.generation)),
                     categories: panelState.categories,
                     inPinnedWindow: true,
+                    allowsWindowDrag: inPinnedWindow,
                     rewatchMessage: taskMonitor.rewatchMessage,
                     onRewatch: taskMonitor.rewatch,
                     historyError: taskMonitor.historyError ?? taskMonitor.registryError,
@@ -155,6 +156,7 @@ private struct PanelView: View {
                     title: panelState.boardTitle,
                     fontName: panelState.titleFontName,
                     appearance: panelState.appearance,
+                    allowsWindowDrag: inPinnedWindow,
                     onOpenConfig: onOpenSettings,
                     onToggleTheme: { panelState.toggleLightDark(systemColorScheme: systemColorScheme) },
                     onSelectAppearance: { panelState.setAppearance($0) }
@@ -222,6 +224,7 @@ private struct PanelView: View {
                         },
                         onOpenConfig: panelState.openConfigFile,
                         inPinnedWindow: true,
+                        allowsWindowDrag: inPinnedWindow,
                         refreshingGenerations: taskMonitor.refreshingGenerations,
                         recentlyArchivedCount: taskMonitor.recentlyArchived.count,
                         recentlyArchivedTitle: taskMonitor.recentlyArchived.first?.name,
@@ -255,6 +258,8 @@ private struct PanelView: View {
                 } label: {
                     Label("立即刷新", systemImage: "arrow.clockwise")
                         .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(.primary.opacity(0.84))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4.5)
@@ -263,7 +268,15 @@ private struct PanelView: View {
                 .buttonStyle(.plain)
                 .keyboardShortcut("r", modifiers: .command)
 
-                Spacer()
+                Color.clear
+                    .frame(minWidth: 4, maxWidth: .infinity, maxHeight: 24)
+                    .layoutPriority(-1)
+                    .contentShape(Rectangle())
+                    .overlay {
+                        if inPinnedWindow {
+                            WindowDragHandle(tooltip: "按住拖动窗口位置")
+                        }
+                    }
 
                 GlassToolbarIconButton(
                     symbol: panelState.notificationsEnabled ? "bell.fill" : "bell.slash",
@@ -377,6 +390,12 @@ private struct PanelView: View {
                     Text(BoardDateFormatters.clockTime.string(from: t))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
+                }
+            }
+            .contentShape(Rectangle())
+            .overlay {
+                if inPinnedWindow {
+                    WindowDragHandle(tooltip: "按住拖动窗口位置")
                 }
             }
             if monitor.servers.isEmpty {

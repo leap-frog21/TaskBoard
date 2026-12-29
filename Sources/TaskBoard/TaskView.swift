@@ -431,6 +431,7 @@ struct TaskCategoryPage: View {
     let onRemove: (WatchedTaskState) -> Void
     let onOpenConfig: () -> Void
     let inPinnedWindow: Bool
+    var allowsWindowDrag: Bool = false
     let refreshingGenerations: Set<UUID>
     let recentlyArchivedCount: Int
     let recentlyArchivedTitle: String?
@@ -481,21 +482,30 @@ struct TaskCategoryPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 13, weight: .bold))
-                Text("\(entries.count)")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
-                    .foregroundStyle(.secondary)
-                if !summaryText.isEmpty {
-                    Text(summaryText)
-                        .font(.system(size: 10))
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .bold))
+                    Text("\(entries.count)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if !summaryText.isEmpty {
+                        Text(summaryText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
                 }
-                Spacer()
+                .frame(maxWidth: .infinity, minHeight: 20)
+                .contentShape(Rectangle())
+                .overlay {
+                    if allowsWindowDrag {
+                        WindowDragHandle(tooltip: "按住拖动窗口位置")
+                    }
+                }
                 if entries.contains(where: { $0.error == nil && $0.sample?.status.state == .completed }) {
                     Button(action: onArchiveCompleted) {
                         Image(systemName: "archivebox.fill")

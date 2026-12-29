@@ -9,6 +9,7 @@ struct TaskHistoryView: View {
     let activeGenerations: Set<UUID>
     let categories: [TaskCategoryConfig]
     let inPinnedWindow: Bool
+    var allowsWindowDrag: Bool = false
     let rewatchMessage: String?
     let onRewatch: (TaskHistoryRecord) -> Void
     let historyError: String?
@@ -55,9 +56,18 @@ struct TaskHistoryView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Text("任务历史")
-                    .font(.system(size: 13, weight: .bold))
-                Spacer()
+                HStack(spacing: 6) {
+                    Text("任务历史")
+                        .font(.system(size: 13, weight: .bold))
+                    Spacer(minLength: 4)
+                }
+                .frame(maxWidth: .infinity, minHeight: 22)
+                .contentShape(Rectangle())
+                .overlay {
+                    if allowsWindowDrag {
+                        WindowDragHandle(tooltip: "按住拖动窗口位置")
+                    }
+                }
                 Button(action: openHistoryDirectory) {
                     Image(systemName: "folder")
                         .font(.system(size: 11))

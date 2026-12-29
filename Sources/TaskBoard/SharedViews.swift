@@ -179,6 +179,7 @@ struct BoardSignatureHeader: View {
     let title: String
     let fontName: String
     let appearance: BoardAppearance
+    var allowsWindowDrag: Bool = false
     let onOpenConfig: () -> Void
     let onToggleTheme: () -> Void
     let onSelectAppearance: (BoardAppearance) -> Void
@@ -222,18 +223,27 @@ struct BoardSignatureHeader: View {
                 action: onOpenConfig
             )
 
-            Spacer(minLength: 4)
+            HStack(spacing: 0) {
+                Spacer(minLength: 4)
 
-            if !trimmedTitle.isEmpty {
-                Text(trimmedTitle)
-                    .font(titleFont)
-                    .foregroundStyle(signatureColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .padding(.vertical, 1)
+                if !trimmedTitle.isEmpty {
+                    Text(trimmedTitle)
+                        .font(titleFont)
+                        .foregroundStyle(signatureColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .padding(.vertical, 1)
+                }
+
+                Spacer(minLength: 4)
             }
-
-            Spacer(minLength: 4)
+            .frame(maxWidth: .infinity, minHeight: 26)
+            .contentShape(Rectangle())
+            .overlay {
+                if allowsWindowDrag {
+                    WindowDragHandle(tooltip: "按住拖动窗口位置")
+                }
+            }
 
             GlassToolbarIconButton(
                 symbol: isLight ? "moon.stars" : "sun.max",
@@ -313,20 +323,22 @@ struct GlassToolbarIconButton: View {
     @State private var isHovered = false
     @Environment(\.colorScheme) private var scheme
 
+    private var isLight: Bool { scheme == .light }
+
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(isHovered ? 0.92 : 0.72))
+                .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(foregroundColor)
                 .frame(width: 26, height: 26)
                 .background(backgroundFill, in: Circle())
                 .overlay(
-                    Circle().strokeBorder(
-                        isActive
-                            ? Color.accentColor.opacity(0.28)
-                            : (isHovered ? Color.primary.opacity(0.10) : Color.clear),
-                        lineWidth: 0.7
-                    )
+                    Circle().strokeBorder(borderColor, lineWidth: isActive ? 0.65 : 0.6)
+                )
+                .shadow(
+                    color: isActive ? Color.black.opacity(isLight ? 0.06 : 0.18) : .clear,
+                    radius: 2.5,
+                    y: 1
                 )
                 .contentShape(Circle())
         }
@@ -335,10 +347,30 @@ struct GlassToolbarIconButton: View {
         .help(helpText)
     }
 
+    private var foregroundColor: Color {
+        if isActive {
+            return isLight ? Color.primary.opacity(0.92) : Color.white.opacity(0.96)
+        }
+        return Color.primary.opacity(isHovered ? 0.92 : 0.72)
+    }
+
     private var backgroundFill: Color {
-        if isActive { return Color.accentColor.opacity(scheme == .light ? 0.15 : 0.24) }
-        if isHovered { return Color.primary.opacity(scheme == .light ? 0.08 : 0.12) }
+        if isActive {
+            return isLight
+                ? Color.white.opacity(isHovered ? 0.84 : 0.72)
+                : Color.white.opacity(isHovered ? 0.28 : 0.22)
+        }
+        if isHovered {
+            return Color.primary.opacity(isLight ? 0.08 : 0.12)
+        }
         return Color.clear
+    }
+
+    private var borderColor: Color {
+        if isActive {
+            return isLight ? Color.white.opacity(0.82) : Color.white.opacity(0.32)
+        }
+        return isHovered ? Color.primary.opacity(0.10) : Color.clear
     }
 }
 
