@@ -61,7 +61,7 @@ struct BoardSettingsView: View {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(BoardPalette.warning)
                 }
             }
 
@@ -185,7 +185,7 @@ struct BoardSettingsView: View {
                 if let notificationNotice {
                     Text(notificationNotice)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(BoardPalette.warning)
                 }
 
                 if panelState.notificationsEnabled {

@@ -10,6 +10,17 @@ public struct GPUThresholds: Equatable, Sendable {
     }
 }
 
+public struct GPUOwner: Identifiable, Equatable, Sendable {
+    public let label: String
+    public let isSelf: Bool
+    public var id: String { "\(isSelf ? "self:" : "user:")\(label)" }
+
+    public init(label: String, isSelf: Bool) {
+        self.label = label
+        self.isSelf = isSelf
+    }
+}
+
 public struct GPUInfo: Identifiable, Equatable, Sendable {
     public let index: Int
     public let name: String
@@ -18,6 +29,7 @@ public struct GPUInfo: Identifiable, Equatable, Sendable {
     public let memTotal: Int
     public var id: Int { index }
     public let hasComputeProcess: Bool?
+    public let owners: [GPUOwner]
     public let ownerLabels: [String]
     public let thresholds: GPUThresholds
     public var isFree: Bool { hasComputeProcess == false && (util ?? 0) < thresholds.maxUtil && memUsed * 100 < memTotal * thresholds.maxMemPercent }
@@ -33,6 +45,14 @@ public struct GPUInfo: Identifiable, Equatable, Sendable {
             .replacingOccurrences(of: "NVIDIA GeForce ", with: "")
             .replacingOccurrences(of: "NVIDIA ", with: "")
     }
+    public static func memGBNumber(_ mb: Int) -> String {
+        String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), Double(mb) / 1024.0)
+    }
+
+    public static func exactMemDescription(used: Int, total: Int) -> String {
+        "\(used) MB / \(total) MB (\(memGBNumber(used)) / \(memGBNumber(total)) GB)"
+    }
+
     public static func mem(_ mb: Int) -> String {
         mb >= 1024 ? String(format: "%.1f GB", Double(mb) / 1024) : "\(mb) MB"
     }
@@ -45,6 +65,7 @@ public struct GPUInfo: Identifiable, Equatable, Sendable {
         memTotal: Int,
         hasComputeProcess: Bool? = nil,
         ownerLabels: [String],
+        owners: [GPUOwner]? = nil,
         thresholds: GPUThresholds = GPUThresholds()
     ) {
         self.index = index
@@ -54,6 +75,8 @@ public struct GPUInfo: Identifiable, Equatable, Sendable {
         self.memTotal = memTotal
         self.hasComputeProcess = hasComputeProcess
         self.ownerLabels = ownerLabels
+        self.owners = (owners ?? ownerLabels.map { GPUOwner(label: $0, isSelf: $0 == "本账号") })
+            .sorted { $0.isSelf == $1.isSelf ? $0.label < $1.label : $0.isSelf }
         self.thresholds = thresholds
     }
 }
@@ -141,7 +164,7 @@ public enum GPUSSHQuery {
             return parts.count == 6 ? parts[1] : nil
         })
         var occupied: Set<String>?
-        var ownerLabels: [String: Set<String>] = [:]
+        var ownersByGPU: [String: [String: GPUOwner]] = [:]
         if exitCode == 0, lines.last == "TASKBOARD_END",
            let start = lines.firstIndex(of: "TASKBOARD_PROCESSES"),
            let owners = lines.firstIndex(of: "TASKBOARD_OWNERS"), start < owners {
@@ -152,13 +175,15 @@ public enum GPUSSHQuery {
                     let parts = fields(line)
                     guard parts.count == 2, occupied?.contains(parts[0]) == true else { continue }
                     let owner = parts[1]
+                    let identity: GPUOwner
                     if owner == "SELF" {
-                        ownerLabels[parts[0], default: []].insert("本账号")
+                        identity = GPUOwner(label: "本账号", isSelf: true)
                     } else if owner.hasPrefix("user:") {
                         let account = String(owner.dropFirst(5))
                         let label = ownerAliases[alias]?[account] ?? String(account.prefix(8))
-                        ownerLabels[parts[0], default: []].insert(label)
-                    }
+                        identity = GPUOwner(label: label, isSelf: false)
+                    } else { continue }
+                    ownersByGPU[parts[0], default: [:]][identity.id] = identity
                 }
             }
         }
@@ -170,9 +195,10 @@ public enum GPUSSHQuery {
                   total > 0, total <= Int.max / 100, (0...total).contains(used) else { continue }
             let util = Int(parts[3])
             guard (0...100).contains(util ?? -1) || ["N/A", "[N/A]"].contains(parts[3].uppercased()) else { continue }
+            let owners = Array(ownersByGPU[parts[1], default: [:]].values)
             gpus.append(GPUInfo(index: idx, name: parts[2], util: util, memUsed: used, memTotal: total,
                                 hasComputeProcess: occupied?.contains(parts[1]),
-                                ownerLabels: (ownerLabels[parts[1]] ?? []).sorted(), thresholds: thresholds))
+                                ownerLabels: Set(owners.map(\.label)).sorted(), owners: owners, thresholds: thresholds))
         }
         if gpus.isEmpty {
             status.error = stderr.split(separator: "\n").first.map(String.init) ?? (exitCode == 0 ? "无输出" : "exit \(exitCode)")

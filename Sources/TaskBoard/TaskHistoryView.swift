@@ -113,7 +113,7 @@ struct TaskHistoryView: View {
             if let historyError {
                 Label(historyError, systemImage: "exclamationmark.triangle")
                     .font(.system(size: 10))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(BoardPalette.warning)
                     .lineLimit(2).help(historyError)
             }
 
@@ -179,7 +179,7 @@ struct TaskHistoryView: View {
                     Text("\(record.finishedAt != nil ? "结束" : "移出") \(BoardDateFormatters.shortTime.string(from: end))")
                 } else if isActive {
                     Text("监控中")
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(BoardPalette.running)
                 }
             }
             .font(.system(size: 10, design: .monospaced))

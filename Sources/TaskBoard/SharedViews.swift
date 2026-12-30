@@ -2,20 +2,52 @@ import AppKit
 import SwiftUI
 import TaskBoardCore
 
+enum BoardPalette {
+    private static func adaptive(_ light: Int, _ lightHC: Int, _ dark: Int, _ darkHC: Int) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let rgb: Int
+            switch appearance.bestMatch(from: [
+                .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua, .aqua, .darkAqua
+            ]) {
+            case .accessibilityHighContrastAqua: rgb = lightHC
+            case .accessibilityHighContrastDarkAqua: rgb = darkHC
+            case .darkAqua: rgb = dark
+            default: rgb = light
+            }
+            return NSColor(srgbRed: CGFloat(rgb >> 16) / 255,
+                           green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        }
+    }
+
+    static let availableNS = adaptive(0x32664F, 0x204E3A, 0x93C9AD, 0xACE0C5)
+    static let busyNS = adaptive(0xB5534C, 0x96342D, 0xE3928B, 0xF5ADA6)
+    static let failedNS = adaptive(0xB3261E, 0x8C1D18, 0xF2B8B5, 0xFFDAD6)
+    static let runningNS = adaptive(0x3B679E, 0x264C7D, 0x9AC0EE, 0xBDD8FA)
+    static let warningNS = adaptive(0x8A5A19, 0x6C430B, 0xE4BB77, 0xF5D293)
+    static let neutralNS = adaptive(0x5E6670, 0x434A52, 0xB5BCC6, 0xD1D7DF)
+    static let available = Color(nsColor: availableNS)
+    static let busy = Color(nsColor: busyNS)
+    static let failed = Color(nsColor: failedNS)
+    static let running = Color(nsColor: runningNS)
+    static let warning = Color(nsColor: warningNS)
+    static let neutral = Color(nsColor: neutralNS)
+}
+
 extension TaskState {
     var tintColor: Color {
         switch self {
-        case .waiting: .orange
-        case .running: .blue
-        case .completed: .green
-        case .failed: .red
-        case .unknown: .gray
+        case .waiting: BoardPalette.warning
+        case .running: BoardPalette.running
+        case .completed: BoardPalette.available
+        case .failed: BoardPalette.failed
+        case .unknown: BoardPalette.neutral
         }
     }
 }
 
 extension GPUInfo {
-    var statusColor: Color { isUnknown ? .gray : (isFree ? .green : .red) }
+    var statusColor: Color { isUnknown ? BoardPalette.neutral : (isFree ? BoardPalette.available : BoardPalette.busy) }
 }
 
 enum BoardDateFormatters {
@@ -282,17 +314,17 @@ struct BoardGlassCardStyle: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let fillColor: Color = {
             if isDragging {
-                return isLight ? Color.white.opacity(0.54) : Color.white.opacity(0.16)
+                return isLight ? Color.white.opacity(0.78) : Color.white.opacity(0.16)
             }
             if isElevated {
-                return isLight ? Color.white.opacity(0.30) : Color.white.opacity(0.095)
+                return isLight ? Color.white.opacity(0.60) : Color.white.opacity(0.095)
             }
-            return isLight ? Color.white.opacity(0.18) : Color.white.opacity(0.055)
+            return isLight ? Color.white.opacity(0.46) : Color.white.opacity(0.055)
         }()
 
         let strokeColor: Color = {
             if isDragging { return Color.accentColor.opacity(0.60) }
-            return isLight ? Color.white.opacity(0.42) : Color.white.opacity(0.11)
+            return isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.11)
         }()
 
         content
@@ -301,8 +333,8 @@ struct BoardGlassCardStyle: ViewModifier {
             .shadow(
                 color: isDragging
                     ? Color.black.opacity(0.16)
-                    : Color.black.opacity(isLight ? 0.02 : 0.10),
-                radius: isDragging ? 8 : 2,
+                    : Color.black.opacity(isLight ? 0.04 : 0.10),
+                radius: isDragging ? 8 : 3,
                 x: 0,
                 y: isDragging ? 4 : 1
             )
@@ -376,31 +408,21 @@ struct GlassToolbarIconButton: View {
 
 struct AlwaysColoredProgressViewStyle: ProgressViewStyle {
     let color: Color
+    var isUnavailable: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
         let fraction = min(max(configuration.fractionCompleted ?? 0, 0), 1)
         GeometryReader { proxy in
-            let height = proxy.size.height
             let width = proxy.size.width
-            let fillWidth = fraction <= 0 ? 0 : min(width, max(height * 1.4, width * fraction))
             ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.10))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
-                if fillWidth > 0 {
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [color.opacity(0.86), color],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: fillWidth)
+                Capsule().fill(Color.primary.opacity(isUnavailable ? 0.06 : 0.10))
+                if !isUnavailable && fraction > 0 {
+                    Capsule().fill(color)
+                        .frame(width: min(width, max(2.5, width * fraction)))
                 }
             }
         }
-        .frame(height: 4.5)
+        .frame(height: 4)
         .layoutPriority(-1)
     }
 }

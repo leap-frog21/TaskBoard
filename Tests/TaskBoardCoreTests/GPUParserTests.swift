@@ -26,10 +26,27 @@ final class GPUParserTests: XCTestCase {
         XCTAssertEqual(status.gpus.first?.shortName, "4080")
         XCTAssertEqual(status.gpus.first?.ownerLabels, ["Tom", "本账号"])
         XCTAssertEqual(status.gpus.map(\.isFree), [false, false, true, false])
+        XCTAssertEqual(status.gpus.first?.owners, [
+            GPUOwner(label: "本账号", isSelf: true), GPUOwner(label: "Tom", isSelf: false)
+        ])
         let relaxed = GPUSSHQuery.parse(alias: "a", label: "", output: output, stderr: "", exitCode: 0,
                                         thresholds: GPUThresholds(maxUtil: 11, maxMemPercent: 16))
         XCTAssertEqual(relaxed.freeCount, 3)
         XCTAssertFalse(relaxed.hasUnknownGPU)
+    }
+
+    func testOwnerIdentityAndFallback() {
+        let status = GPUSSHQuery.parse(alias: "a", label: "", output: output, stderr: "", exitCode: 0,
+                                       ownerAliases: ["a": ["longusername": "本账号"]])
+        XCTAssertEqual(status.gpus.first?.owners.map(\.id), ["self:本账号", "user:本账号"])
+        let gpu = GPUInfo(index: 0, name: "A", memUsed: 0, memTotal: 100, ownerLabels: ["Z", "本账号", "A"])
+        XCTAssertEqual(gpu.owners.map(\.id), ["self:本账号", "user:A", "user:Z"])
+    }
+
+    func testMemoryFormatting() {
+        XCTAssertEqual(GPUInfo.memGBNumber(0), "0.0")
+        XCTAssertEqual(GPUInfo.memGBNumber(1536), "1.5")
+        XCTAssertEqual(GPUInfo.exactMemDescription(used: 14, total: 24576), "14 MB / 24576 MB (0.0 / 24.0 GB)")
     }
 
     func testPartialAndStale() {

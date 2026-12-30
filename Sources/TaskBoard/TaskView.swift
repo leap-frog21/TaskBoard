@@ -141,7 +141,6 @@ struct TaskTabs: View {
                 Circle()
                     .fill(dotColor)
                     .frame(width: 5.5, height: 5.5)
-                    .shadow(color: dotColor.opacity(0.5), radius: 2)
             }
             Text(page.title)
                 .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
@@ -692,7 +691,7 @@ private struct TaskCardView: View {
     let onRemove: () -> Void
 
     private var stateColor: Color {
-        entry.error == nil ? (entry.sample?.status.state ?? .unknown).tintColor : .orange
+        entry.error == nil ? (entry.sample?.status.state ?? .unknown).tintColor : BoardPalette.warning
     }
 
     private var headerHelp: String {
@@ -777,7 +776,6 @@ private struct TaskCardView: View {
                         Circle()
                             .fill(stateColor)
                             .frame(width: 7, height: 7)
-                            .shadow(color: stateColor.opacity(0.45), radius: 2.5)
                             .padding(.top, 4)
                         Text(entry.task.name)
                             .font(.system(size: 12, weight: .semibold))
@@ -819,7 +817,7 @@ private struct TaskCardView: View {
                         if let detail = compactDetailText, !detail.isEmpty {
                             Text(detail)
                                 .font(.system(size: 10.5))
-                                .foregroundStyle((!isExpanded && entry.error != nil) ? Color.orange : Color.secondary)
+                                .foregroundStyle((!isExpanded && entry.error != nil) ? BoardPalette.warning : Color.secondary)
                                 .lineLimit(isExpanded ? nil : 1)
                                 .fixedSize(horizontal: false, vertical: isExpanded)
                         }
@@ -870,7 +868,7 @@ private struct TaskCardView: View {
                     if let error = entry.error {
                         Label(entry.sample == nil ? error : "更新失败 · \(error)", systemImage: "exclamationmark.circle")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(BoardPalette.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 

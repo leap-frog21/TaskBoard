@@ -3,49 +3,137 @@ import AppKit
 import SwiftUI
 import TaskBoardCore
 
-private struct GPURow: View {
-    let g: GPUInfo
+private struct GPUPill: View {
+    let label: String
+    var isSelf = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(g.statusColor)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: g.statusColor.opacity(0.45), radius: 2.5)
-                Text("\(g.index) · \(g.shortName)")
-                    .font(.system(size: 12, weight: .medium))
-                Spacer()
-                Text(g.statusLabel)
-                    .lineLimit(1)
-                    .help(g.statusLabel)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(g.statusColor)
+        let light = scheme == .light
+        let fill = isSelf ? BoardPalette.busy.opacity(light ? 0.13 : 0.20) : Color.primary.opacity(light ? 0.065 : 0.11)
+        let border = isSelf ? BoardPalette.busy.opacity(0.35) : Color.primary.opacity(light ? 0.12 : 0.16)
+        Text(label)
+            .font(.system(size: 10, weight: isSelf ? .semibold : .medium))
+            .foregroundStyle(isSelf ? BoardPalette.busy : Color.primary.opacity(0.85))
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .frame(height: 16)
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(border, lineWidth: 0.5))
+            .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct GPUOwnerChipsView: View {
+    let owners: [GPUOwner]
+
+    private func chips(_ limit: Int) -> some View {
+        HStack(spacing: 4) {
+            ForEach(owners.prefix(limit)) { owner in
+                GPUPill(label: owner.label, isSelf: owner.isSelf)
             }
-            HStack(spacing: 8) {
-                ProgressView(value: Double(g.util ?? 0) / 100)
-                    .progressViewStyle(AlwaysColoredProgressViewStyle(color: g.statusColor))
-                Text(g.util.map { "\($0)%" } ?? "—")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 32, alignment: .trailing)
-                Text("\(GPUInfo.mem(g.memUsed)) / \(GPUInfo.mem(g.memTotal))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .frame(width: 96, alignment: .trailing)
+            if owners.count > limit {
+                GPUPill(label: "+\(owners.count - limit)")
             }
         }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            if owners.count <= 3 { chips(owners.count) }
+            if owners.count > 2 { chips(2) }
+            if owners.count > 1 { chips(1) }
+            GPUPill(label: "\(owners.count)人")
+        }
+    }
+}
+
+private struct GPURow: View {
+    let g: GPUInfo
+    let indexColumnWidth: CGFloat
+    let memNumberWidth: CGFloat
+
+    private var summary: String {
+        let status = g.isUnknown ? "未知" : (g.isFree ? "空闲" : "已占")
+        return (["GPU \(g.index) \(g.name)", status] + g.owners.map(\.label)).joined(separator: "，")
+    }
+
+    @ViewBuilder private var symbol: some View {
+        if g.isUnknown {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(BoardPalette.neutral)
+        } else if g.isFree {
+            Circle().strokeBorder(BoardPalette.available, lineWidth: 1.5).frame(width: 8, height: 8)
+        } else {
+            Circle().fill(BoardPalette.busy).frame(width: 7.5, height: 7.5)
+        }
+    }
+
+    var body: some View {
+        let memory = GPUInfo.exactMemDescription(used: g.memUsed, total: g.memTotal)
+        let utilization = g.util.map { "\($0)%" } ?? "—"
+        VStack(spacing: 3) {
+            HStack(spacing: 0) {
+                symbol.frame(width: 10, height: 10)
+                Text("\(g.index)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: indexColumnWidth, alignment: .trailing)
+                    .padding(.horizontal, 6)
+                Text(g.shortName)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                    .help(g.name)
+                    .padding(.trailing, 6)
+                Spacer(minLength: 0)
+                if g.isUnknown {
+                    GPUPill(label: "未知")
+                } else if !g.isFree {
+                    if g.owners.isEmpty {
+                        GPUPill(label: "已占").help("检测到计算进程，未识别账号")
+                    } else {
+                        GPUOwnerChipsView(owners: g.owners).help(summary)
+                    }
+                }
+            }
+            .frame(minHeight: 18)
+
+            HStack(spacing: 6) {
+                ProgressView(value: Double(g.util ?? 0) / 100)
+                    .progressViewStyle(AlwaysColoredProgressViewStyle(color: g.statusColor, isUnavailable: g.util == nil))
+                Text(utilization)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, alignment: .trailing)
+                HStack(spacing: 0) {
+                    Text(GPUInfo.memGBNumber(g.memUsed)).frame(width: memNumberWidth, alignment: .trailing)
+                    Text("/").foregroundStyle(.tertiary).frame(width: 9, alignment: .center)
+                    Text(GPUInfo.memGBNumber(g.memTotal)).frame(width: memNumberWidth, alignment: .trailing)
+                    Text("GB").font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.tertiary).frame(width: 16, alignment: .trailing)
+                }
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(memory)
+            }
+        }
+        .help(summary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(summary)，利用率 \(g.util == nil ? "未知" : utilization)，显存 \(memory)")
     }
 }
 
 private struct ServerCard: View {
     let s: ServerStatus
     private var color: Color {
-        if s.isStale { return .orange }
-        if s.hasUnknownGPU || s.gpus.isEmpty { return .gray }
-        return s.freeCount > 0 ? .green : .red
+        if s.isStale { return BoardPalette.warning }
+        if s.hasUnknownGPU || s.gpus.isEmpty { return BoardPalette.neutral }
+        return s.freeCount > 0 ? BoardPalette.available : BoardPalette.busy
     }
     private var badge: String {
         if s.isStale { return "缓存 · \(s.freeCount)/\(s.gpus.count)" }
@@ -53,13 +141,23 @@ private struct ServerCard: View {
         return "\(s.freeCount)/\(s.gpus.count) 空闲"
     }
 
+    private var indexColumnWidth: CGFloat {
+        (s.gpus.map(\.index).max() ?? 0) >= 10 ? 15 : 9
+    }
+    private var memNumberWidth: CGFloat {
+        let maxDigits = s.gpus.reduce(4) { acc, gpu in
+            max(acc, GPUInfo.memGBNumber(gpu.memTotal).count, GPUInfo.memGBNumber(gpu.memUsed).count)
+        }
+        return maxDigits >= 5 ? CGFloat(maxDigits) * 6.6 + 1 : 26
+    }
+
     var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 8) {
             HStack {
                 Text(s.label).font(.system(size: 12.5, weight: .bold)).lineLimit(1)
                 Spacer()
                 if !s.gpus.isEmpty {
-                    Text(badge)
+                    Text(badge).monospacedDigit()
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(color)
                         .padding(.horizontal, 8)
@@ -70,9 +168,11 @@ private struct ServerCard: View {
             }
             if let error = s.error {
                 Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange).lineLimit(2).help(error)
+                    .font(.caption).foregroundStyle(BoardPalette.warning).lineLimit(2).help(error)
             }
-            ForEach(s.gpus) { GPURow(g: $0) }
+            VStack(spacing: 10) {
+                ForEach(s.gpus) { GPURow(g: $0, indexColumnWidth: indexColumnWidth, memNumberWidth: memNumberWidth) }
+            }
         }
         .padding(11)
         .boardGlassCard(cornerRadius: 14)
@@ -112,14 +212,14 @@ private struct PanelView: View {
     private func aggregateStatusColor(for entries: [WatchedTaskState]) -> Color? {
         guard !entries.isEmpty else { return nil }
         if entries.contains(where: { $0.sample?.status.state == .failed }) {
-            return .red
+            return BoardPalette.failed
         }
-        if entries.contains(where: { $0.error != nil || $0.sample?.status.state == .waiting }) { return .orange }
-        if entries.contains(where: { $0.sample?.status.state == .running }) { return .blue }
+        if entries.contains(where: { $0.error != nil || $0.sample?.status.state == .waiting }) { return BoardPalette.warning }
+        if entries.contains(where: { $0.sample?.status.state == .running }) { return BoardPalette.running }
         if entries.allSatisfy({ $0.sample?.status.state == .completed }) {
-            return .green
+            return BoardPalette.available
         }
-        return .gray
+        return BoardPalette.neutral
     }
 
     private var entriesSyncSignature: [String] {
@@ -171,10 +271,10 @@ private struct PanelView: View {
                     )
                 }
                 if let error = panelState.configError {
-                    Text(error).font(.system(size: 11)).foregroundStyle(.orange).lineLimit(2).help(error)
+                    Text(error).font(.system(size: 11)).foregroundStyle(BoardPalette.warning).lineLimit(2).help(error)
                 }
                 if let error = taskMonitor.registryError {
-                    Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(.orange).lineLimit(2).help(error)
+                    Text("任务列表：\(error)").font(.system(size: 11)).foregroundStyle(BoardPalette.warning).lineLimit(2).help(error)
                 }
                 if let notice = noticeMessage {
                     Text(notice).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(2).help(notice)
@@ -392,6 +492,7 @@ private struct PanelView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .padding(.horizontal, 4)
             .contentShape(Rectangle())
             .overlay {
                 if inPinnedWindow {
@@ -524,6 +625,9 @@ private final class BoardCoordinator: NSObject, ObservableObject {
             button.action = #selector(handleStatusItemClick)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.imagePosition = .imageLeading
+            button.publisher(for: \.effectiveAppearance)
+                .sink { [weak self] _ in self?.scheduleStatusItemUpdate() }
+                .store(in: &subscriptions)
             button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         }
         statusItem = item
@@ -546,25 +650,29 @@ private final class BoardCoordinator: NSObject, ObservableObject {
         if monitor.servers.isEmpty {
             symbolName = "checklist"
             title = taskMonitor.entries.isEmpty ? "看板" : "\(taskMonitor.entries.count) 任务"
-            color = failed > 0 ? .systemRed : .controlAccentColor
+            color = failed > 0 ? BoardPalette.failedNS : BoardPalette.neutralNS
         } else if !monitor.hasAttemptedInitialLoad && monitor.totalCount == 0 && !monitor.anyError {
             symbolName = "circle.fill"
             title = "..."
-            color = .systemGray
+            color = BoardPalette.neutralNS
         } else if monitor.anyError && monitor.totalFree == 0 {
             symbolName = "exclamationmark.triangle.fill"
             title = "异常"
-            color = .systemOrange
+            color = BoardPalette.warningNS
         } else {
             let suffix = failed > 0 ? " · \(failed)!" : ""
             symbolName = "circle.fill"
             title = "\(monitor.totalFree)/\(monitor.totalCount)" + suffix
-            color = monitor.totalFree > 0 ? .systemGreen : .systemRed
+            color = monitor.totalFree > 0 ? BoardPalette.availableNS : BoardPalette.busyNS
         }
 
+        var resolved = color
+        button.effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolved = color.usingColorSpace(.sRGB) ?? color
+        }
         let pointSize: CGFloat = symbolName == "circle.fill" ? 8.5 : 11
         let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+            .applying(NSImage.SymbolConfiguration(paletteColors: [resolved]))
         if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "任务看板")?.withSymbolConfiguration(cfg) {
             img.isTemplate = false
             button.image = img
