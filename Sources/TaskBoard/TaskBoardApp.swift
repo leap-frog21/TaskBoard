@@ -567,6 +567,26 @@ enum TaskBoardMain {
 
 @MainActor
 private final class BoardCoordinator: NSObject, ObservableObject {
+    private enum StatusItemColorRole: Equatable {
+        case available, busy, failed, warning, neutral
+
+        var nsColor: NSColor {
+            switch self {
+            case .available: BoardPalette.availableNS
+            case .busy: BoardPalette.busyNS
+            case .failed: BoardPalette.failedNS
+            case .warning: BoardPalette.warningNS
+            case .neutral: BoardPalette.neutralNS
+            }
+        }
+    }
+
+    private struct StatusItemDisplayState: Equatable {
+        let symbolName: String
+        let title: String
+        let colorRole: StatusItemColorRole
+    }
+
     let panelState = PanelState()
     let monitor: Monitor
     let taskMonitor: TaskMonitor
@@ -575,6 +595,8 @@ private final class BoardCoordinator: NSObject, ObservableObject {
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private var subscriptions = Set<AnyCancellable>()
+    private var lastStatusItemState: StatusItemDisplayState?
+    private var isStatusItemUpdateScheduled = false
 
     override init() {
         monitor = Monitor(config: panelState.config)
@@ -625,9 +647,6 @@ private final class BoardCoordinator: NSObject, ObservableObject {
             button.action = #selector(handleStatusItemClick)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.imagePosition = .imageLeading
-            button.publisher(for: \.effectiveAppearance)
-                .sink { [weak self] _ in self?.scheduleStatusItemUpdate() }
-                .store(in: &subscriptions)
             button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         }
         statusItem = item
@@ -635,8 +654,12 @@ private final class BoardCoordinator: NSObject, ObservableObject {
     }
 
     private func scheduleStatusItemUpdate() {
+        guard !isStatusItemUpdateScheduled else { return }
+        isStatusItemUpdateScheduled = true
         DispatchQueue.main.async { [weak self] in
-            self?.updateStatusItemDisplay()
+            guard let self else { return }
+            self.isStatusItemUpdateScheduled = false
+            self.updateStatusItemDisplay()
         }
     }
 
@@ -645,40 +668,46 @@ private final class BoardCoordinator: NSObject, ObservableObject {
         let failed = taskMonitor.entries.filter { $0.sample?.status.state == .failed }.count
         let symbolName: String
         let title: String
-        let color: NSColor
+        let colorRole: StatusItemColorRole
 
         if monitor.servers.isEmpty {
             symbolName = "checklist"
             title = taskMonitor.entries.isEmpty ? "看板" : "\(taskMonitor.entries.count) 任务"
-            color = failed > 0 ? BoardPalette.failedNS : BoardPalette.neutralNS
+            colorRole = failed > 0 ? .failed : .neutral
         } else if !monitor.hasAttemptedInitialLoad && monitor.totalCount == 0 && !monitor.anyError {
             symbolName = "circle.fill"
             title = "..."
-            color = BoardPalette.neutralNS
+            colorRole = .neutral
         } else if monitor.anyError && monitor.totalFree == 0 {
             symbolName = "exclamationmark.triangle.fill"
             title = "异常"
-            color = BoardPalette.warningNS
+            colorRole = .warning
         } else {
             let suffix = failed > 0 ? " · \(failed)!" : ""
             symbolName = "circle.fill"
             title = "\(monitor.totalFree)/\(monitor.totalCount)" + suffix
-            color = monitor.totalFree > 0 ? BoardPalette.availableNS : BoardPalette.busyNS
+            colorRole = monitor.totalFree > 0 ? .available : .busy
         }
 
-        var resolved = color
-        button.effectiveAppearance.performAsCurrentDrawingAppearance {
-            resolved = color.usingColorSpace(.sRGB) ?? color
+        let nextState = StatusItemDisplayState(symbolName: symbolName, title: title, colorRole: colorRole)
+        guard nextState != lastStatusItemState else { return }
+
+        if button.image == nil
+            || lastStatusItemState?.symbolName != nextState.symbolName
+            || lastStatusItemState?.colorRole != nextState.colorRole {
+            let pointSize: CGFloat = symbolName == "circle.fill" ? 8.5 : 11
+            let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [colorRole.nsColor]))
+            if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "任务看板")?.withSymbolConfiguration(cfg) {
+                img.isTemplate = false
+                button.image = img
+            }
         }
-        let pointSize: CGFloat = symbolName == "circle.fill" ? 8.5 : 11
-        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [resolved]))
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "任务看板")?.withSymbolConfiguration(cfg) {
-            img.isTemplate = false
-            button.image = img
+        if lastStatusItemState?.title != nextState.title {
+            button.title = " " + title
+            button.toolTip = "任务看板 · \(title)"
         }
-        button.title = " " + title
-        button.toolTip = "任务看板 · \(title)"
+        lastStatusItemState = nextState
     }
 
     @objc private func handleStatusItemClick() {
